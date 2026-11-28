@@ -1,0 +1,19 @@
+{
+  "name": "two-go-links",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-bloat Cloudflare Worker campaign short-link redirector for go.two.gg.",
+  "scripts": {
+    "test": "node --test test/worker.test.ts",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm test",
+    "deploy:dry-run": "wrangler deploy --dry-run",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261128.1",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.169.0"
+  }
+}
