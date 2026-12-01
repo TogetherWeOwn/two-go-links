@@ -10,9 +10,9 @@ Zero-bloat Cloudflare Worker short-link redirector for Together We Own (`https:/
   - `Cache-Control: no-store`
   - `Referrer-Policy: no-referrer`
   - `X-Content-Type-Options: nosniff`
-- **Zero-PII privacy boundaries:**
-  - `observability.enabled` is `false` (no Worker request logs).
-  - Zero cookies, zero raw/hashed IP storage, zero User-Agent storage, zero Discord IDs.
+- **Telemetry and privacy**
+  - The Wrangler config enables Cloudflare request, error, and trace logs with query-string redaction. Production activation follows [privacy policy v12](https://togetherweown.com/privacy). Cloudflare can retain request paths and browser details in these logs for up to seven days.
+  - The redirector sets no cookies. Its click counters store no IP addresses, User-Agent strings, geolocation, or Discord IDs.
   - Incoming query strings (`fbclid`, `gclid`, `?source=` override attempts) are stripped by default (`APPEND_UTM=false`, `PASS_THROUGH_UTM=false`).
   - Day-1 default runs stateless (`METRICS_ENABLED="false"`). When `METRICS_ENABLED="true"` is authorized, `GET` requests record strictly `{slug, utc_day, referrer_bucket}` in Workers Analytics Engine dataset `two_go_clicks` (unknown paths collapse to `__fallback__` and referrers collapse to a closed 14-value enum).
 
