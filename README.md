@@ -11,7 +11,7 @@ Zero-bloat Cloudflare Worker short-link redirector for Together We Own (`https:/
   - `Referrer-Policy: no-referrer`
   - `X-Content-Type-Options: nosniff`
 - **Telemetry and privacy**
-  - Workers Logs records a structured event for each redirect with its known route or `__fallback__`, method, and status. Invocation logs are disabled because Cloudflare's URL-query redaction leaves query strings in the `Referer` header. Native Workers Traces use URL-query redaction. Production activation follows the [privacy policy](https://togetherweown.com/privacy).
+  - Workers Logs records a structured event for each redirect with its known route or `__fallback__`, method, and status. Invocation logs are disabled because Cloudflare's URL-query redaction leaves query strings in the `Referer` header. Native Workers Traces use URL-query redaction but record the request path, User-Agent with parsed browser, OS and device details, city-level location, ASN, and `Accept-Language`. Cloudflare can retain Logs and Traces for up to seven days. Production activation follows [privacy policy v12](https://togetherweown.com/privacy).
   - The redirector sets no cookies. Its click counters store no IP addresses, User-Agent strings, geolocation, or Discord IDs.
   - Incoming query strings (`fbclid`, `gclid`, `?source=` override attempts) are stripped by default (`APPEND_UTM=false`, `PASS_THROUGH_UTM=false`).
   - Day-1 default runs stateless (`METRICS_ENABLED="false"`). When `METRICS_ENABLED="true"` is authorized, `GET` requests record strictly `{slug, utc_day, referrer_bucket}` in Workers Analytics Engine dataset `two_go_clicks` (unknown paths collapse to `__fallback__` and referrers collapse to a closed 14-value enum).
@@ -67,7 +67,8 @@ account when available and keep its environment restricted to main.
    Logs and Traces. Confirm the structured log has the resolved route, method,
    and status for each redirect, and that each Ray has a trace. Verify the
    synthetic marker from the request URL and Referer is absent from both
-   streams. Verify any Cloudflare metadata against the privacy policy.
+   streams. Record whether the raw `/release-check` fallback path appears in
+   either stream. Verify any Cloudflare metadata against the privacy policy.
    Dispatch `cleanup` to remove the test site.
 2. Dispatch `stage` on the same SHA. Record the successful run ID, the single
    serving production version ID, and independent approval of the release plan.
