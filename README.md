@@ -53,6 +53,27 @@ npm run check
 npm run deploy:dry-run
 ```
 
+## First protected observability release
+
+`Redirector release` runs from `main` with the exact commit SHA. Restrict its
+`staging` and `production` GitHub environments to `main`. Each uses environment
+secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Set
+`WORKERS_DEV_SUBDOMAIN` in staging.
+
+1. Dispatch `qualify` for the acceptance site. Read the smoke Rays in Workers
+   Logs and Traces. Check both redirect paths and verify the synthetic query
+   marker is absent from both streams. Dispatch `cleanup` to remove the test site.
+2. Dispatch `stage` on the same SHA. Record the successful run ID, the single
+   serving production version ID, and independent approval of the release plan.
+3. Dispatch `promote` with that SHA, staging run ID and current version ID.
+   The workflow captures the previous version before it uploads. It rolls back
+   if its first production smoke fails. Verify the production smoke Rays in
+   both streams, watch health and errors for 30 minutes, and record ingestion
+   after the first full day.
+4. For a regression after the workflow finishes, dispatch `rollback` with the
+   current version ID and the version from the release's `redirector-rollback`
+   artifact. It disables telemetry and restores the previous version.
+
 ## Aggregate Click Query (When `METRICS_ENABLED="true"`)
 
 ```sql
