@@ -167,6 +167,30 @@ describe("handleRequest routing & security headers", () => {
   });
 });
 
+it("logs only the resolved route, method, and status for redirects", (t) => {
+  const info = t.mock.method(console, "info", () => {});
+  const headers = {
+    Referer: "https://example.invalid/private-path?token=referrer-marker",
+    "User-Agent": "private-browser-marker",
+    "CF-Connecting-IP": "203.0.113.42",
+  };
+  assertRedirectHygiene(
+    handleRequest(new Request("https://go.two.gg/Join/?source=query-marker", { headers })),
+    "https://togetherweown.com/join?source=go_join",
+  );
+  assertRedirectHygiene(
+    handleRequest(new Request("https://go.two.gg/private-path?source=query-marker", {
+      headers,
+      method: "HEAD",
+    })),
+    FALLBACK_ROUTE.target,
+  );
+  assert.deepEqual(info.mock.calls.map(({ arguments: args }) => args), [
+    [{ event: "redirect", route: "/join", method: "GET", status: 302 }],
+    [{ event: "redirect", route: FALLBACK_METRIC_SLUG, method: "HEAD", status: 302 }],
+  ]);
+});
+
 describe("privacy-safe aggregate click metrics", () => {
   const fixedNow = new Date("2026-11-28T22:40:15.123Z");
 
