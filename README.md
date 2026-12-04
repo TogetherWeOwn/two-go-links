@@ -58,11 +58,16 @@ npm run deploy:dry-run
 `Redirector release` runs from `main` with the exact commit SHA. Restrict its
 `staging` and `production` GitHub environments to `main`. Each uses environment
 secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Set
-`WORKERS_DEV_SUBDOMAIN` in staging.
+`WORKERS_DEV_SUBDOMAIN` in staging. Scope the production token to the existing
+`two-go-links` Worker. Use a separate staging token. Creating or deleting test
+Workers requires account-level Workers access, so deploy staging in a test
+account when available and keep its environment restricted to main.
 
 1. Dispatch `qualify` for the acceptance site. Read the smoke Rays in Workers
    Logs and Traces. Check both redirect paths and verify the synthetic query
-   marker is absent from both streams. Dispatch `cleanup` to remove the test site.
+   marker is absent from the request and Referer in both streams. Verify the
+   recorded fields against the privacy policy, including IP and browser details.
+   Dispatch `cleanup` to remove the test site.
 2. Dispatch `stage` on the same SHA. Record the successful run ID, the single
    serving production version ID, and independent approval of the release plan.
 3. Dispatch `promote` with that SHA, staging run ID and current version ID.

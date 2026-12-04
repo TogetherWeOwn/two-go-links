@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 
 const production = "two-go-links";
 const testWorker = "ts-two-go-links-obsredirect";
@@ -40,7 +41,11 @@ async function setVersion(version) {
     strategy: "percentage",
     versions: [{ version_id: version, percentage: 100 }],
   });
-  assert.equal(await activeVersion(), version);
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    if (await activeVersion() === version) return;
+    await delay(1_000);
+  }
+  throw new Error(`Deployment did not confirm version ${version}`);
 }
 
 async function verifyObservability(worker, observability) {
@@ -73,6 +78,10 @@ async function smoke(host) {
     for (const [path, source] of [["/join", "go_join"], ["/release-check", "go_fallback"]]) {
       const response = await fetch(`https://${host}${path}?source=${marker}`, {
         method, redirect: "manual", signal: AbortSignal.timeout(15_000),
+        headers: {
+          Referer: `https://example.invalid/?reference=${marker}`,
+          "User-Agent": "two-go-links-release-smoke/1.0",
+        },
       });
       console.log(`${method} ${path} marker=${marker} ray=${response.headers.get("cf-ray")}`);
       assert.equal(response.status, 302);
@@ -118,6 +127,9 @@ switch (command) {
     assert.equal(observability?.enabled ?? false, false, "Telemetry is already enabled");
     assert.equal(config.observability.redact_query_string, true);
     await writeFile("rollback.json", JSON.stringify({ version, observability: { enabled: false } }));
+    // Observability is script-level and is applied explicitly after the version switch.
+    const { observability: _, ...uploadConfig } = config;
+    await writeFile("wrangler.release.json", JSON.stringify(uploadConfig));
     break;
   }
   case "promote": {
@@ -132,7 +144,10 @@ switch (command) {
       await setObservability(config.observability);
       await smoke("go.two.gg");
     } catch (error) {
-      if (await activeVersion() === argument) await restore(version);
+      console.error("Production deployment failed:", error.message);
+      const current = await activeVersion();
+      assert.ok([version, argument].includes(current), "Another version is serving; verify before rollback");
+      await restore(version);
       throw error;
     }
     break;

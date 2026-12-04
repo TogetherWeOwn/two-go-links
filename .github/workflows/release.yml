@@ -121,7 +121,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           export WRANGLER_OUTPUT_FILE_PATH="$RUNNER_TEMP/redirector-upload.jsonl"
-          npx --no-install wrangler versions upload --tag "$GITHUB_SHA"
+          npx --no-install wrangler versions upload --config wrangler.release.json --tag "$GITHUB_SHA"
           version=$(jq -er 'select(.type == "version-upload" and .worker_name == "two-go-links") | .version_id' "$WRANGLER_OUTPUT_FILE_PATH")
           node .github/scripts/redirect-release.mjs promote "$version"
       - name: Restore prior Worker version and disable its telemetry

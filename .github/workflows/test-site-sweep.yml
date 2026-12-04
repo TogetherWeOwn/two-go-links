@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: two-go-links-release
+  group: two-go-links-test-site-sweep
   cancel-in-progress: false
 
 jobs:
