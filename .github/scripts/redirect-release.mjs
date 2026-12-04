@@ -19,8 +19,13 @@ async function cloudflare(path, method = "GET", data, allowMissing = false) {
     signal: AbortSignal.timeout(30_000),
   });
   if (allowMissing && response.status === 404) return null;
-  const envelope = await response.json();
-  if (!response.ok || envelope.success !== true) {
+  if (!response.ok) {
+    throw new Error(`Cloudflare ${method} failed (HTTP ${response.status})`);
+  }
+  const envelope = await response.json().catch(() => {
+    throw new Error(`Cloudflare ${method} returned invalid JSON (HTTP ${response.status})`);
+  });
+  if (envelope?.success !== true) {
     throw new Error(`Cloudflare ${method} failed (HTTP ${response.status})`);
   }
   return envelope.result;
@@ -67,9 +72,32 @@ async function setObservability(observability) {
 }
 
 async function restore(version) {
-  await setObservability({ enabled: false });
-  await setVersion(version);
-  await smoke("go.two.gg");
+  let settingsRestored = false;
+  try {
+    await setObservability({ enabled: false });
+    settingsRestored = true;
+    console.log("Rollback telemetry settings restored and verified");
+  } catch (error) {
+    console.error("Rollback telemetry settings restore failed:", error.message);
+  }
+
+  try {
+    await setVersion(version);
+  } catch (error) {
+    throw new Error("Rollback Worker version restore failed", { cause: error });
+  }
+  console.log(`Rollback Worker version restored at 100%: ${version}`);
+
+  try {
+    await smoke("go.two.gg");
+  } catch (error) {
+    throw new Error("Rollback redirect verification failed", { cause: error });
+  }
+  console.log("Rollback redirects verified");
+
+  if (!settingsRestored) {
+    throw new Error("Rollback incomplete: telemetry settings could not be verified");
+  }
 }
 
 async function smoke(host, waitForHostname = false) {

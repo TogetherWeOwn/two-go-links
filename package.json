@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Zero-bloat Cloudflare Worker campaign short-link redirector for go.two.gg.",
   "scripts": {
-    "test": "node --test test/worker.test.ts",
+    "test": "node --test test/worker.test.ts test/redirect-release.test.mjs",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm test",
     "deploy:dry-run": "wrangler deploy --dry-run",

@@ -79,7 +79,12 @@ account when available and keep its environment restricted to main.
    after the first full day.
 4. For a regression after the workflow finishes, dispatch `rollback` with the
    current version ID and the version from the release's `redirector-rollback`
-   artifact. It disables telemetry and restores the previous version.
+   artifact. The workflow attempts to disable and verify telemetry, then
+   restores the previous version even if the settings request or readback
+   fails. It confirms the prior version is serving 100% of traffic and checks
+   the known and fallback redirects. Both automatic and manual rollback report
+   telemetry and Worker recovery separately. A failed telemetry restore keeps
+   the workflow failed even when the redirect checks pass.
 
 ## Aggregate Click Query (When `METRICS_ENABLED="true"`)
 
