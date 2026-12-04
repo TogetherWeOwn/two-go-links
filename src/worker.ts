@@ -32,6 +32,7 @@ const ALLOWLISTED_UTM_KEYS: readonly UtmKey[] = [
 ];
 
 const UTM_VALUE_RE = /^[a-z0-9_-]{1,64}$/;
+const REDIRECT_STATUS = 302;
 
 const BASE_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   "X-Robots-Tag": "noindex, nofollow",
@@ -216,8 +217,11 @@ export function handleRequest(
     emitAggregateClick(env, metricSlug, request.headers.get("referer"), now);
   }
 
+  // Invocation logs are disabled because their Referer can retain query strings.
+  console.info({ event: "redirect", route: metricSlug, method, status: REDIRECT_STATUS });
+
   return new Response(null, {
-    status: 302,
+    status: REDIRECT_STATUS,
     headers: {
       ...BASE_SECURITY_HEADERS,
       Location: destination,

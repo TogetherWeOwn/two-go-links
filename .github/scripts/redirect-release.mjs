@@ -72,17 +72,25 @@ async function restore(version) {
   await smoke("go.two.gg");
 }
 
-async function smoke(host) {
+async function smoke(host, waitForHostname = false) {
   const marker = `redirect-smoke-${randomUUID()}`;
   for (const method of ["GET", "HEAD"]) {
     for (const [path, source] of [["/join", "go_join"], ["/release-check", "go_fallback"]]) {
-      const response = await fetch(`https://${host}${path}?source=${marker}`, {
-        method, redirect: "manual", signal: AbortSignal.timeout(15_000),
-        headers: {
-          Referer: `https://example.invalid/?reference=${marker}`,
-          "User-Agent": "two-go-links-release-smoke/1.0",
-        },
-      });
+      let response;
+      for (let attempt = 1; ; attempt += 1) {
+        response = await fetch(`https://${host}${path}?source=${marker}`, {
+          method, redirect: "manual", signal: AbortSignal.timeout(15_000),
+          headers: {
+            Referer: `https://example.invalid/?reference=${marker}`,
+            "User-Agent": "two-go-links-release-smoke/1.0",
+          },
+        });
+        // A newly deployed workers.dev hostname can briefly return an edge 404.
+        if (!waitForHostname || attempt === 6 || response.status !== 404 ||
+            response.headers.has("x-robots-tag")) break;
+        await response.body?.cancel();
+        await delay(3_000);
+      }
       console.log(`${method} ${path} marker=${marker} ray=${response.headers.get("cf-ray")}`);
       assert.equal(response.status, 302);
       const expected = {
@@ -117,7 +125,7 @@ switch (command) {
   }
   case "stage-smoke":
     await verifyObservability(argument.split(".")[0], config.observability);
-    await smoke(argument);
+    await smoke(argument, true);
     break;
   case "snapshot": {
     const version = await activeVersion();
