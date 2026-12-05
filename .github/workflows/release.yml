@@ -15,8 +15,8 @@ on:
         description: Successful staging run ID for promotion
       expected_version:
         description: Current Cloudflare version ID for promotion or rollback
-      rollback_version:
-        description: Prior Cloudflare version ID for rollback
+      rollback_run:
+        description: Promotion run ID containing the rollback artifact for the serving version
 
 permissions:
   actions: read
@@ -101,20 +101,15 @@ jobs:
           node-version: "24"
       - run: npm ci
         if: inputs.operation == 'promote'
-      - name: Record rollback version before upload
+      - name: Capture the serving version and telemetry profile
         if: inputs.operation == 'promote'
         env:
           EXPECTED_VERSION: ${{ inputs.expected_version }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node .github/scripts/redirect-release.mjs snapshot
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        if: inputs.operation == 'promote'
-        with:
-          name: redirector-rollback
-          path: rollback.json
-          if-no-files-found: error
-      - name: Upload and deploy the reviewed commit
+      - name: Upload the reviewed commit
+        id: upload
         if: inputs.operation == 'promote'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -122,13 +117,41 @@ jobs:
         run: |
           export WRANGLER_OUTPUT_FILE_PATH="$RUNNER_TEMP/redirector-upload.jsonl"
           npx --no-install wrangler versions upload --config wrangler.release.json --tag "$GITHUB_SHA"
-          version=$(jq -er 'select(.type == "version-upload" and .worker_name == "two-go-links") | .version_id' "$WRANGLER_OUTPUT_FILE_PATH")
-          node .github/scripts/redirect-release.mjs promote "$version"
-      - name: Restore prior Worker version and disable its telemetry
+          version=$(jq -esr '
+            map(select(.type == "version-upload" and .worker_name == "two-go-links")) |
+            select(length == 1) | .[0].version_id |
+            select(test("^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"))
+          ' "$WRANGLER_OUTPUT_FILE_PATH")
+          jq --arg version "$version" '.candidate = $version' rollback.json > rollback-pinned.json
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: inputs.operation == 'promote'
+        with:
+          name: redirector-rollback-${{ steps.upload.outputs.version }}
+          path: rollback-pinned.json
+          if-no-files-found: error
+      - name: Deploy and smoke the pinned version
+        if: inputs.operation == 'promote'
+        env:
+          VERSION: ${{ steps.upload.outputs.version }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node .github/scripts/redirect-release.mjs promote "$VERSION"
+      - name: Restore the preceding version and telemetry profile
         if: inputs.operation == 'rollback'
         env:
           EXPECTED_VERSION: ${{ inputs.expected_version }}
-          ROLLBACK_VERSION: ${{ inputs.rollback_version }}
+          ROLLBACK_RUN: ${{ inputs.rollback_run }}
+          GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: node .github/scripts/redirect-release.mjs rollback "$ROLLBACK_VERSION"
+        run: |
+          [[ "$ROLLBACK_RUN" =~ ^[0-9]+$ ]]
+          [[ "$EXPECTED_VERSION" =~ ^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ROLLBACK_RUN" | jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .head_repository.full_name == $repo and .head_branch == "main" and .event == "workflow_dispatch"
+            and .path == ".github/workflows/release.yml" and .status == "completed"
+            and .display_title == ("Redirector promote at " + .head_sha)'
+          gh run download "$ROLLBACK_RUN" --repo "$GITHUB_REPOSITORY" \
+            --name "redirector-rollback-$EXPECTED_VERSION" --dir "$RUNNER_TEMP/redirector-rollback"
+          node .github/scripts/redirect-release.mjs rollback "$RUNNER_TEMP/redirector-rollback/rollback-pinned.json"

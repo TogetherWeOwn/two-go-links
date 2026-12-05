@@ -53,7 +53,7 @@ npm run check
 npm run deploy:dry-run
 ```
 
-## First protected observability release
+## Protected redirector releases
 
 `Redirector release` runs from `main` with the exact commit SHA. Restrict its
 `staging` and `production` GitHub environments to `main`. Each uses environment
@@ -73,18 +73,24 @@ account when available and keep its environment restricted to main.
 2. Dispatch `stage` on the same SHA. Record the successful run ID, the single
    serving production version ID, and independent approval of the release plan.
 3. Dispatch `promote` with that SHA, staging run ID and current version ID.
-   The workflow captures the previous version before it uploads. It rolls back
-   if its first production smoke fails. Verify the production smoke Rays in
-   both streams, watch health and errors for 30 minutes, and record ingestion
-   after the first full day.
+   The workflow captures the serving version and its telemetry profile before
+   upload. It records that snapshot with the new version ID before switching
+   traffic. If the enabled settings already match the release, they carry
+   across the version switch without a settings write. The workflow rolls back
+   if production verification fails. Verify the production smoke Rays in both
+   streams, watch health and errors for 30 minutes, and record ingestion after
+   the first full day.
 4. For a regression after the workflow finishes, dispatch `rollback` with the
-   current version ID and the version from the release's `redirector-rollback`
-   artifact. The workflow attempts to disable and verify telemetry, then
-   restores the previous version even if the settings request or readback
-   fails. It confirms the prior version is serving 100% of traffic and checks
-   the known and fallback redirects. Both automatic and manual rollback report
-   telemetry and Worker recovery separately. A failed telemetry restore keeps
-   the workflow failed even when the redirect checks pass.
+   serving version ID as `expected_version` and the promotion's run ID as
+   `rollback_run`. The workflow loads the promotion's
+   `redirector-rollback-<candidate-version>` artifact and checks that its
+   candidate is still serving 100% of traffic. It verifies or restores the
+   captured privacy-safe telemetry profile, then restores the previous
+   version even if the settings request or readback fails. It confirms the
+   prior version is serving 100% of traffic and checks the known and fallback
+   redirects with GET and HEAD. Both rollback paths report telemetry and
+   Worker recovery separately. A failed telemetry restore keeps the workflow
+   failed even when the redirect checks pass.
 
 ## Aggregate Click Query (When `METRICS_ENABLED="true"`)
 
