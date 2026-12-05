@@ -4,10 +4,10 @@ const prior = "11111111-1111-1111-1111-111111111111";
 const candidate = "22222222-2222-2222-2222-222222222222";
 const worker = "/client/v4/accounts/00000000000000000000000000000000/workers/scripts/two-go-links";
 const failures = process.env.FIXTURE_FAILURES.split(",");
-const promotion = process.argv[2] === "promote";
-let active = promotion ? prior : candidate;
-let observability = { enabled: !promotion };
+let active = process.argv[2] === "rollback" ? candidate : prior;
+let observability = JSON.parse(process.env.FIXTURE_PROFILE);
 let restoring = false;
+let writes = 0;
 
 function success(result) {
   return Response.json({ success: true, result });
@@ -27,8 +27,9 @@ globalThis.fetch = async (input, options) => {
     if (url.pathname === `${worker}/script-settings`) {
       if (method === "PATCH") {
         const next = JSON.parse(options.body).observability;
-        restoring = !next.enabled;
-        console.log(`fixture settings PATCH enabled=${next.enabled}`);
+        writes += 1;
+        restoring = process.argv[2] === "rollback" || writes > 1;
+        console.log(`fixture settings PATCH ${JSON.stringify(next)}`);
         if (restoring && failures.includes("settings-patch")) {
           return new Response("Service unavailable", { status: 503 });
         }
@@ -36,7 +37,7 @@ globalThis.fetch = async (input, options) => {
         return success({});
       }
       assert.equal(method, "GET");
-      console.log(`fixture settings GET enabled=${observability.enabled}`);
+      console.log(`fixture settings GET ${JSON.stringify(observability)}`);
       if (restoring && failures.includes("settings-read")) return unavailable();
       return success({ observability });
     }
@@ -62,7 +63,8 @@ globalThis.fetch = async (input, options) => {
     assert.ok(["/join", "/release-check"].includes(url.pathname));
     assert.equal(options.redirect, "manual");
     console.log(`fixture smoke ${active} ${method} ${url.pathname}`);
-    if (active === candidate || failures.includes("smoke")) return unavailable();
+    if ((active === candidate && !failures.includes("candidate-healthy")) ||
+        failures.includes("smoke")) return unavailable();
     const source = url.pathname === "/join" ? "go_join" : "go_fallback";
     return new Response(null, {
       status: 302,

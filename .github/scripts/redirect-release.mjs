@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 
 const production = "two-go-links";
 const testWorker = "ts-two-go-links-obsredirect";
@@ -53,28 +54,59 @@ async function setVersion(version) {
   throw new Error(`Deployment did not confirm version ${version}`);
 }
 
-async function verifyObservability(worker, observability) {
-  const result = (await cloudflare(`scripts/${worker}/script-settings`)).observability;
-  assert.equal(result?.enabled ?? false, observability.enabled);
-  if (observability.enabled) {
-    assert.equal(result.redact_query_string, true);
+function validateProfile(profile) {
+  const { enabled, head_sampling_rate, redact_query_string, logs, traces } = profile ?? {};
+  if (isDeepStrictEqual(profile, { enabled: false })) return profile;
+
+  const validRate = (rate) => Number.isFinite(rate) && rate >= 0 && rate <= 1;
+  const validStream = (stream) => typeof stream?.enabled === "boolean" &&
+    typeof stream.persist === "boolean" && validRate(stream.head_sampling_rate);
+  assert.ok(enabled === true && redact_query_string === true && validRate(head_sampling_rate) &&
+    validStream(logs) && validStream(traces) && logs.invocation_logs === false &&
+    Object.keys(profile).length === 5 && Object.keys(logs).length === 4 &&
+    Object.keys(traces).length === 3, "Unsupported or unsafe telemetry profile");
+  return profile;
+}
+
+async function readObservability(worker) {
+  const { observability } = await cloudflare(`scripts/${worker}/script-settings`);
+  if (observability == null || observability.enabled === false) {
     for (const stream of ["logs", "traces"]) {
-      for (const [key, value] of Object.entries(observability[stream])) {
-        assert.equal(result[stream]?.[key], value);
-      }
+      const enabled = observability?.[stream]?.enabled;
+      assert.ok(enabled === undefined || enabled === false, "Telemetry stream enabled with telemetry off");
     }
+    return { enabled: false };
   }
+  return validateProfile(observability);
 }
 
-async function setObservability(observability) {
-  await cloudflare(`scripts/${production}/script-settings`, "PATCH", { observability });
-  await verifyObservability(production, observability);
+function assertProfile(actual, expected) {
+  assert.ok(isDeepStrictEqual(actual, expected), "Telemetry profile did not match");
 }
 
-async function restore(version) {
+async function setObservability(observability, current) {
+  if (isDeepStrictEqual(current, observability)) return;
+  const settings = observability.enabled ? observability : {
+    enabled: false,
+    redact_query_string: true,
+    logs: { enabled: false, invocation_logs: false },
+    traces: { enabled: false },
+  };
+  await cloudflare(`scripts/${production}/script-settings`, "PATCH", { observability: settings });
+  assertProfile(await readObservability(production), observability);
+}
+
+async function readRollback(file) {
+  const { version, observability, candidate } = JSON.parse(await readFile(file, "utf8"));
+  assert.match(version, uuid);
+  return { version, observability: validateProfile(observability), candidate };
+}
+
+async function restore({ version, observability }) {
   let settingsRestored = false;
   try {
-    await setObservability({ enabled: false });
+    const current = await readObservability(production).catch(() => undefined);
+    await setObservability(observability, current);
     settingsRestored = true;
     console.log("Rollback telemetry settings restored and verified");
   } catch (error) {
@@ -152,46 +184,50 @@ switch (command) {
     break;
   }
   case "stage-smoke":
-    await verifyObservability(argument.split(".")[0], config.observability);
+    assertProfile(await readObservability(argument.split(".")[0]), validateProfile(config.observability));
     await smoke(argument, true);
     break;
   case "snapshot": {
     const version = await activeVersion();
     assert.equal(version, process.env.EXPECTED_VERSION, "Production changed since approval");
-    const { observability } = await cloudflare(`scripts/${production}/script-settings`);
-    // This release enables telemetry from the existing disabled state.
-    assert.equal(observability?.enabled ?? false, false, "Telemetry is already enabled");
-    assert.equal(config.observability.redact_query_string, true);
-    await writeFile("rollback.json", JSON.stringify({ version, observability: { enabled: false } }));
-    // Observability is script-level and is applied explicitly after the version switch.
+    validateProfile(config.observability);
+    const observability = await readObservability(production);
+    await writeFile("rollback.json", JSON.stringify({ version, observability }));
+    // Keep script settings out of version uploads. Promotion reconciles them after the switch.
     const { observability: _, ...uploadConfig } = config;
     await writeFile("wrangler.release.json", JSON.stringify(uploadConfig));
     break;
   }
   case "promote": {
-    const { version } = JSON.parse(await readFile("rollback.json", "utf8"));
+    const rollback = await readRollback("rollback.json");
+    const { version, observability } = rollback;
+    const desired = validateProfile(config.observability);
     assert.equal(await activeVersion(), version, "Production changed since snapshot");
+    assertProfile(await readObservability(production), observability);
     assert.match(argument, uuid);
     const candidate = await cloudflare(`scripts/${production}/versions/${argument}`);
     assert.equal(candidate.annotations?.["workers/tag"], process.env.GITHUB_SHA);
     console.log(`Prior version ${version}, candidate ${argument}`);
     try {
       await setVersion(argument);
-      await setObservability(config.observability);
+      await setObservability(desired, await readObservability(production));
       await smoke("go.two.gg");
     } catch (error) {
       console.error("Production deployment failed:", error.message);
       const current = await activeVersion();
       assert.ok([version, argument].includes(current), "Another version is serving; verify before rollback");
-      await restore(version);
+      await restore(rollback);
       throw error;
     }
     break;
   }
   case "rollback": {
-    assert.match(argument, uuid);
+    const rollback = await readRollback(argument);
+    const { candidate } = rollback;
+    assert.match(candidate, uuid);
+    assert.equal(candidate, process.env.EXPECTED_VERSION, "Rollback artifact is for a different candidate");
     assert.equal(await activeVersion(), process.env.EXPECTED_VERSION, "Production changed since approval");
-    await restore(argument);
+    await restore(rollback);
     break;
   }
   case "sweep": {
