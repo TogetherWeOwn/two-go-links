@@ -152,6 +152,17 @@ jobs:
             .head_repository.full_name == $repo and .head_branch == "main" and .event == "workflow_dispatch"
             and .path == ".github/workflows/release.yml" and .status == "completed"
             and .display_title == ("Redirector promote at " + .head_sha)'
-          gh run download "$ROLLBACK_RUN" --repo "$GITHUB_REPOSITORY" \
-            --name "redirector-rollback-$EXPECTED_VERSION" --dir "$RUNNER_TEMP/redirector-rollback"
-          node .github/scripts/redirect-release.mjs rollback "$RUNNER_TEMP/redirector-rollback/rollback-pinned.json"
+          rollback_dir="$RUNNER_TEMP/redirector-rollback"
+          if [[ "$ROLLBACK_RUN" == 47417284170 ]]; then
+            # The first promotion's artifact predates candidate IDs.
+            legacy_candidate=04224fa5-d027-437e-b587-2a75cb9d55c7
+            test "$EXPECTED_VERSION" = "$legacy_candidate"
+            gh run download "$ROLLBACK_RUN" --repo "$GITHUB_REPOSITORY" \
+              --name redirector-rollback --dir "$rollback_dir"
+            jq --arg version "$legacy_candidate" '.candidate = $version' \
+              "$rollback_dir/rollback.json" > "$rollback_dir/rollback-pinned.json"
+          else
+            gh run download "$ROLLBACK_RUN" --repo "$GITHUB_REPOSITORY" \
+              --name "redirector-rollback-$EXPECTED_VERSION" --dir "$rollback_dir"
+          fi
+          node .github/scripts/redirect-release.mjs rollback "$rollback_dir/rollback-pinned.json"

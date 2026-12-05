@@ -79,7 +79,13 @@ test("failed promotion restores and verifies the prior Worker when the telemetry
 test("manual rollback restores redirects when telemetry readback fails", async (t) => {
   const result = await release(t, "rollback", "settings-read");
   assert.equal(result.status, 1);
-  assert.match(result.stdout, /fixture settings GET \{"enabled":false\}/);
+  const disabled = {
+    enabled: false,
+    redact_query_string: true,
+    logs: { enabled: false, invocation_logs: false },
+    traces: { enabled: false },
+  };
+  assert.ok(result.stdout.includes(`fixture settings GET ${JSON.stringify(disabled)}`), result.stdout);
   assert.match(result.stderr, /Rollback telemetry settings restore failed/);
   assertRecovered(result);
 });
@@ -121,6 +127,13 @@ test("snapshot rejects settings that could log request headers", async (t) => {
   });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Unsupported or unsafe telemetry profile/);
+  assert.doesNotMatch(result.stdout, /fixture settings PATCH|fixture version POST/);
+});
+
+test("snapshot rejects an enabled stream when the top-level telemetry flag is off", async (t) => {
+  const result = await release(t, "snapshot", "", { enabled: false, traces: { enabled: true } });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Telemetry stream enabled with telemetry off/);
   assert.doesNotMatch(result.stdout, /fixture settings PATCH|fixture version POST/);
 });
 

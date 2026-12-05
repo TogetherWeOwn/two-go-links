@@ -92,6 +92,12 @@ account when available and keep its environment restricted to main.
    Worker recovery separately. A failed telemetry restore keeps the workflow
    failed even when the redirect checks pass.
 
+   The artifact must still be retained by GitHub Actions. A completed
+   promotion run with a failed automatic restore can also supply the artifact.
+   The workflow also recognizes the artifact from the
+   [first production promotion](https://github.com/TogetherWeOwn/two-go-links/actions/runs/47417284170)
+   when that run's candidate is still serving.
+
 ## Aggregate Click Query (When `METRICS_ENABLED="true"`)
 
 ```sql

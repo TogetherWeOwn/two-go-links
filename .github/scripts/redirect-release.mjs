@@ -70,7 +70,13 @@ function validateProfile(profile) {
 
 async function readObservability(worker) {
   const { observability } = await cloudflare(`scripts/${worker}/script-settings`);
-  if (observability == null || observability.enabled === false) return { enabled: false };
+  if (observability == null || observability.enabled === false) {
+    for (const stream of ["logs", "traces"]) {
+      const enabled = observability?.[stream]?.enabled;
+      assert.ok(enabled === undefined || enabled === false, "Telemetry stream enabled with telemetry off");
+    }
+    return { enabled: false };
+  }
   return validateProfile(observability);
 }
 
@@ -80,7 +86,13 @@ function assertProfile(actual, expected) {
 
 async function setObservability(observability, current) {
   if (isDeepStrictEqual(current, observability)) return;
-  await cloudflare(`scripts/${production}/script-settings`, "PATCH", { observability });
+  const settings = observability.enabled ? observability : {
+    enabled: false,
+    redact_query_string: true,
+    logs: { enabled: false, invocation_logs: false },
+    traces: { enabled: false },
+  };
+  await cloudflare(`scripts/${production}/script-settings`, "PATCH", { observability: settings });
   assertProfile(await readObservability(production), observability);
 }
 
