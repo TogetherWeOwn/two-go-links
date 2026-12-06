@@ -8,7 +8,7 @@ TWO Go Links is the Cloudflare Worker behind `go.two.gg`: it redirects campaign 
 - Every link keeps working: a release that breaks a route rolls back.
 - Zero bloat: no runtime dependencies, no storage.
 
-## A note from TODO(owner): owner first name
+## A note from Ricky
 
 I like ambitious ideas, simple systems, and software that feels obvious. Do not preserve complexity just because it already exists. Do not introduce machinery because it looks architecturally impressive. Understand the real constraint, then fight for the smallest model that makes the correct behavior unsurprising.
 
