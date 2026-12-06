@@ -1,0 +1,6 @@
+---
+description: Cloud agent setup
+alwaysApply: true
+---
+
+Install the Vite+ CLI, then `vp i`. `vp run test` and `vp exec wrangler deploy --dry-run` need no Cloudflare account. Never run `vp run deploy` or the release script against production.

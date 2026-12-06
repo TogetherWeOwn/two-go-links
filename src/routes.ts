@@ -4,18 +4,9 @@ export const SOURCE_TAG_RE = /^[a-z0-9][a-z0-9:_-]{0,63}$/;
 /** Metric slug emitted for unmatched paths when edge aggregate metrics are enabled. */
 export const FALLBACK_METRIC_SLUG = "__fallback__";
 
-export type RouteStage =
-  | "stage0"
-  | "stage1_locked"
-  | "stage0_organic_stage1_paid"
-  | "post_cutover";
+export type RouteStage = "stage0" | "stage1_locked" | "stage0_organic_stage1_paid" | "post_cutover";
 
-export type UtmKey =
-  | "utm_source"
-  | "utm_medium"
-  | "utm_campaign"
-  | "utm_content"
-  | "utm_term";
+export type UtmKey = "utm_source" | "utm_medium" | "utm_campaign" | "utm_content" | "utm_term";
 
 export type UtmParams = Partial<Record<UtmKey, string>>;
 

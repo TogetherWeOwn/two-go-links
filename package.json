@@ -2,18 +2,39 @@
   "name": "two-go-links",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
   "description": "Zero-bloat Cloudflare Worker campaign short-link redirector for go.two.gg.",
+  "type": "module",
   "scripts": {
-    "test": "node --test test/worker.test.ts",
+    "prepare": "vp config --no-agent",
+    "dev": "node scripts/dev-runner.ts",
     "typecheck": "tsc --noEmit",
-    "check": "npm run typecheck && npm test",
+    "tc": "tsc --noEmit",
+    "check": "vp run typecheck && vp run test",
+    "check:changed": "node scripts/check-changed.ts",
+    "lint": "vp lint --report-unused-disable-directives",
+    "knip": "knip",
+    "knip:check": "node scripts/knip-check.ts",
+    "knip:production": "knip --production",
+    "test": "node --test test/worker.test.ts test/redirect-release.test.mjs",
+    "test:cached": "node scripts/test-cached.ts",
+    "fmt": "vp fmt",
+    "fmt:check": "vp fmt --check",
     "deploy:dry-run": "wrangler deploy --dry-run",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "sync:repos": "node scripts/sync-reference-repos.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261128.1",
+    "@coderabbitai/config": "1.2.0",
+    "@effect/tsgo": "0.67.1",
+    "@types/node": "catalog:",
+    "knip": "6.34.0",
     "typescript": "^7.0.2",
+    "vite-plus": "catalog:",
     "wrangler": "^4.169.0"
-  }
+  },
+  "engines": {
+    "node": "24.22.3"
+  },
+  "packageManager": "pnpm@12.14.0"
 }
