@@ -1,0 +1,4 @@
+interface:
+  display_name: "TWO Go Links Testing"
+  short_description: "Check redirects in a local wrangler dev run"
+  default_prompt: "Use $test-redirects to verify the affected routes in a real run of TWO Go Links."

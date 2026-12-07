@@ -132,11 +132,7 @@ function emitAggregateClick(
   }
 }
 
-export function handleRequest(
-  request: Request,
-  env: Env = {},
-  now: Date = new Date(),
-): Response {
+export function handleRequest(request: Request, env: Env = {}, now: Date = new Date()): Response {
   const url = new URL(request.url);
   const canonicalHost = (env.CANONICAL_HOST ?? "go.two.gg").trim().toLowerCase();
 
@@ -167,17 +163,14 @@ export function handleRequest(
   const normalized = normalizePath(url.pathname);
 
   if (normalized === "/robots.txt") {
-    return new Response(
-      method === "HEAD" ? null : "User-agent: *\nDisallow: /\n",
-      {
-        status: 200,
-        headers: {
-          ...BASE_SECURITY_HEADERS,
-          "Cache-Control": "public, max-age=86400",
-          "Content-Type": "text/plain; charset=utf-8",
-        },
+    return new Response(method === "HEAD" ? null : "User-agent: *\nDisallow: /\n", {
+      status: 200,
+      headers: {
+        ...BASE_SECURITY_HEADERS,
+        "Cache-Control": "public, max-age=86400",
+        "Content-Type": "text/plain; charset=utf-8",
       },
-    );
+    });
   }
 
   if (normalized === "/favicon.ico") {

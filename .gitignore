@@ -1,0 +1,33 @@
+node_modules
+.bun
+.turbo
+.DS_Store
+*.log
+*.tsbuildinfo
+.env
+.env.local
+build/
+.logs/
+release/
+release-mock/
+.t3
+.idea/
+# Wrangler state, local secrets, and files the release script writes
+.wrangler/
+.dev.vars
+wrangler.stage.json
+wrangler.release.json
+rollback.json
+rollback-pinned.json
+node_modules/
+.alchemy/
+*.log
+.env*
+!.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+
+# pnpm content-addressable store; never belongs in the repo.
+.pnpm-store/
+

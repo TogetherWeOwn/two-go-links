@@ -2,12 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { classifyReferrer, REFERRER_BUCKETS } from "../src/referrer.ts";
-import {
-  FALLBACK_METRIC_SLUG,
-  FALLBACK_ROUTE,
-  ROUTES,
-  SOURCE_TAG_RE,
-} from "../src/routes.ts";
+import { FALLBACK_METRIC_SLUG, FALLBACK_ROUTE, ROUTES, SOURCE_TAG_RE } from "../src/routes.ts";
 import {
   handleRequest,
   normalizePath,
@@ -103,7 +98,13 @@ describe("handleRequest routing & security headers", () => {
   });
 
   it("routes unknown paths and prototype property names to go_fallback", () => {
-    for (const path of ["/unknown-campaign", "/__proto__", "/constructor", "/toString", "/discord"]) {
+    for (const path of [
+      "/unknown-campaign",
+      "/__proto__",
+      "/constructor",
+      "/toString",
+      "/discord",
+    ]) {
       const res = handleRequest(new Request(`https://go.two.gg${path}`));
       assertRedirectHygiene(res, FALLBACK_ROUTE.target);
     }
@@ -179,16 +180,21 @@ it("logs only the resolved route, method, and status for redirects", (t) => {
     "https://togetherweown.com/join?source=go_join",
   );
   assertRedirectHygiene(
-    handleRequest(new Request("https://go.two.gg/private-path?source=query-marker", {
-      headers,
-      method: "HEAD",
-    })),
+    handleRequest(
+      new Request("https://go.two.gg/private-path?source=query-marker", {
+        headers,
+        method: "HEAD",
+      }),
+    ),
     FALLBACK_ROUTE.target,
   );
-  assert.deepEqual(info.mock.calls.map(({ arguments: args }) => args), [
-    [{ event: "redirect", route: "/join", method: "GET", status: 302 }],
-    [{ event: "redirect", route: FALLBACK_METRIC_SLUG, method: "HEAD", status: 302 }],
-  ]);
+  assert.deepEqual(
+    info.mock.calls.map(({ arguments: args }) => args),
+    [
+      [{ event: "redirect", route: "/join", method: "GET", status: 302 }],
+      [{ event: "redirect", route: FALLBACK_METRIC_SLUG, method: "HEAD", status: 302 }],
+    ],
+  );
 });
 
 describe("privacy-safe aggregate click metrics", () => {

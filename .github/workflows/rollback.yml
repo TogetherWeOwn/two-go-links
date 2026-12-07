@@ -1,0 +1,55 @@
+name: Rollback
+
+# Restores the version and telemetry settings that served before a stable release.
+# The record comes from the "Rollback record" summary of that release's
+# "Deploy to production" job. See docs/operations/04_rollback.md.
+on:
+  workflow_dispatch:
+    inputs:
+      expected_version:
+        description: Cloudflare version ID serving now (the release's candidate)
+        required: true
+        type: string
+      rollback_record:
+        description: The JSON rollback record from the release run summary
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Shares the stable release queue, so a rollback never races a promotion.
+concurrency:
+  group: release-stable
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    name: Roll back production
+    if: github.repository == 'TogetherWeOwn/two-go-links' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: package.json
+
+      - name: Restore the preceding version and telemetry profile
+        env:
+          EXPECTED_VERSION: ${{ inputs.expected_version }}
+          ROLLBACK_RECORD: ${{ inputs.rollback_record }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          [[ "$EXPECTED_VERSION" =~ ^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ ]]
+          record="$RUNNER_TEMP/rollback-pinned.json"
+          printf '%s' "$ROLLBACK_RECORD" > "$record"
+          jq -e --arg version "$EXPECTED_VERSION" '.candidate == $version' "$record" > /dev/null
+          node scripts/redirect-release.mjs rollback "$record"
