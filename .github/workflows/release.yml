@@ -280,7 +280,7 @@ jobs:
   deploy_production:
     name: Deploy to production
     needs: [preflight, quality, test]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.preflight.outputs.release_channel == 'stable' && startsWith(github.ref, 'refs/tags/production-') }}
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && github.event_name == 'workflow_dispatch' && needs.preflight.outputs.release_channel == 'stable' && startsWith(github.ref, 'refs/tags/production-') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: production
