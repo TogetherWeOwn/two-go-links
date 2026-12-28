@@ -36,8 +36,14 @@ async function assertReleaseSource({ github, context, releaseChannel }) {
     throw new Error(`Unsupported release channel: ${releaseChannel}`);
   }
 
+  if (releaseChannel === "stable" && !context.ref.startsWith("refs/tags/production-")) {
+    throw new Error(
+      `stable releases must be dispatched from a production- tag; selected ${context.ref}. See docs/operations/03_release.md.`,
+    );
+  }
+
   const defaultBranch = repositoryDefaultBranch(context);
-  if (context.eventName === "workflow_dispatch" && context.ref !== `refs/heads/${defaultBranch}`) {
+  if (releaseChannel === "nightly" && context.ref !== `refs/heads/${defaultBranch}`) {
     throw new Error(
       `${releaseChannel} releases must be dispatched from ${defaultBranch}; selected ${context.ref}. Use the preview channel for branch builds.`,
     );
