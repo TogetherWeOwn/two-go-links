@@ -1,6 +1,6 @@
 {
   "name": "two-go-links",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "private": true,
   "description": "Zero-bloat Cloudflare Worker campaign short-link redirector for go.two.gg.",
   "type": "module",
