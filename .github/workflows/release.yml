@@ -1,11 +1,6 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - "v*.*.*"
-      - "!v*-nightly.*"
-      - "!v*-preview.*"
   schedule:
     # Avoid minute zero, when GitHub scheduled jobs are busiest.
     - cron: "17 9 * * *"
@@ -26,10 +21,10 @@ on:
         type: string
 
 # Serialize nightlies (scheduled and manual) so overlapping runs cannot build
-# the same commit twice or publish out of order. Stable tag releases get their
+# the same commit twice or publish out of order. Stable releases get their
 # own group so a nightly never blocks them. Running publishers are never
 # canceled, and queue: max keeps every pending run instead of the default
-# newest-wins single slot, so a queued stable tag can never be silently
+# newest-wins single slot, so a queued stable release can never be silently
 # dropped. Automatic nightlies recheck the release gap after leaving the queue.
 # The tag prefix keeps products of one repository from queueing behind each other.
 concurrency:
@@ -42,8 +37,8 @@ permissions:
   id-token: none
 
 jobs:
-  # Picks the commit every later job builds. Nightlies and tag pushes build the
-  # triggering commit. Manual stable releases build the commit of the latest
+  # Picks the commit every later job builds. Nightlies build the
+  # triggering commit. Stable releases build the commit of the latest
   # published nightly, so stable only ever ships a build that nightly users
   # have already run. Scheduled runs also decide here whether a nightly is due.
   # The PAUSE_NIGHTLY repository variable skips scheduled runs only; every later
@@ -82,16 +77,14 @@ jobs:
             const dispatchChannel = process.env.DISPATCH_CHANNEL || 'preview';
             const releaseChannel = context.eventName === 'schedule'
               ? 'nightly'
-              : context.eventName === 'workflow_dispatch'
-                ? dispatchChannel
-                : 'stable';
+              : dispatchChannel;
 
             await assertReleaseSource({ github, context, releaseChannel });
 
             if (context.eventName === 'schedule') {
               core.setOutput('has_changes', await shouldReleaseNightly({ github, context, core }));
               core.setOutput('ref', context.sha);
-            } else if (context.eventName === 'workflow_dispatch' && dispatchChannel === 'stable') {
+            } else if (dispatchChannel === 'stable') {
               const { tag, sha, version } = await resolveLatestNightlyCommit({ github, context, core });
               await assertCommitOnDefaultBranch({ github, context, sha });
               core.notice(`Stable release builds ${sha}, the commit shipped by ${tag}.`);
@@ -173,20 +166,14 @@ jobs:
             echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
             echo "make_latest=false" >> "$GITHUB_OUTPUT"
           else
-            if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-              raw="${DISPATCH_VERSION:-$NIGHTLY_VERSION}"
-              if [[ -z "$raw" ]]; then
-                echo "workflow_dispatch stable releases need a version input or a published nightly." >&2
-                exit 1
-              fi
-              # semver ships the version as given. calver keeps its day and takes that day's
-              # next free counter, so a second stable release on one day bumps N.
-              node .github/scripts/resolve-release.cjs stable --version "$raw" --github-output
-            else
-              # A pushed tag (a hotfix or a manual release) is the version, exactly as tagged.
-              node .github/scripts/resolve-release.cjs stable \
-                --version "${GITHUB_REF_NAME#""}" --from-tag --github-output
+            raw="${DISPATCH_VERSION:-$NIGHTLY_VERSION}"
+            if [[ -z "$raw" ]]; then
+              echo "Stable releases need a version input or a published nightly." >&2
+              exit 1
             fi
+            # semver ships the version as given. calver keeps its day and takes that day's
+            # next free counter, so a second stable release on one day bumps N.
+            node .github/scripts/resolve-release.cjs stable --version "$raw" --github-output
 
             echo "release_channel=stable" >> "$GITHUB_OUTPUT"
             echo "dist_tag=latest" >> "$GITHUB_OUTPUT"
@@ -288,12 +275,12 @@ jobs:
 
   # A stable release deploys the exact commit of the latest published nightly (see
   # resolve_commit), so production never runs a commit that did not run on staging.
-  # The `production` environment admits only main and v* tags. Promote the
-  # staging image by $RELEASE_SHA rather than building it again.
+  # The `production` environment admits only production-* tags, and only the release
+  # app and organization owners can make them.
   deploy_production:
     name: Deploy to production
     needs: [preflight, quality, test]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.preflight.outputs.release_channel == 'stable' }}
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.preflight.outputs.release_channel == 'stable' && startsWith(github.ref, 'refs/tags/production-') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: production
@@ -308,6 +295,14 @@ jobs:
       RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
       RELEASE_CHANNEL: ${{ needs.preflight.outputs.release_channel }}
     steps:
+      # A rerun keeps the commit of its first attempt, which can be older than the live one.
+      # This is a failing step and not a job condition, because a skipped deploy still publishes.
+      - name: Refuse a rerun
+        if: github.run_attempt != 1
+        run: |
+          echo "::error::A rerun can deploy an old commit. Start a new stable release instead."
+          exit 1
+
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:

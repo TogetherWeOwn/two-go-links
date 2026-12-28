@@ -51,14 +51,38 @@ function releaseSourceFixture({
   };
 }
 
-for (const releaseChannel of ["stable", "nightly"]) {
-  test(`rejects a manual ${releaseChannel} release from a feature branch`, async () => {
-    const { options, calls } = releaseSourceFixture({ ref: "refs/heads/feature" });
+const productionTag = "refs/tags/production-20261228-180000";
+for (const [releaseChannel, ref, source] of [
+  ["nightly", "refs/heads/feature", "main"],
+  ["nightly", productionTag, "main"],
+  ["stable", "refs/heads/feature", "a production- tag"],
+  ["stable", "refs/heads/main", "a production- tag"],
+  ["stable", "refs/heads/production-x", "a production- tag"],
+  ["stable", "refs/tags/v1.0.0", "a production- tag"],
+]) {
+  test(`rejects a manual ${releaseChannel} release from ${ref}`, async () => {
+    const { options, calls } = releaseSourceFixture({ ref });
     await assert.rejects(
       assertReleaseSource({ ...options, releaseChannel }),
-      new RegExp(`${releaseChannel} releases must be dispatched from main`),
+      new RegExp(`${releaseChannel} releases must be dispatched from ${source}`),
     );
     assert.equal(calls.length, 0);
+  });
+}
+
+for (const [releaseChannel, ref] of [
+  ["nightly", "refs/heads/main"],
+  ["stable", productionTag],
+]) {
+  test(`accepts a ${releaseChannel} release from ${ref} only for a commit of main`, async () => {
+    await assertReleaseSource({ ...releaseSourceFixture({ ref }).options, releaseChannel });
+    await assert.rejects(
+      assertReleaseSource({
+        ...releaseSourceFixture({ ref, comparisonStatus: "diverged" }).options,
+        releaseChannel,
+      }),
+      /not contained in main/,
+    );
   });
 }
 

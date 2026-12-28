@@ -12,8 +12,9 @@ finished.
    JSON under **Rollback record** and the candidate version ID above it.
 2. Confirm that the candidate still serves 100% of traffic (Cloudflare dashboard, Workers,
    `two-go-links`, Deployments). If another version serves, stop: the record no longer applies.
-3. Run the **Rollback** workflow from `main` with `expected_version` set to the candidate ID and
-   `rollback_record` set to the JSON.
+3. Run the **Rollback** workflow on the newest `production-*` tag with `expected_version` set to the
+   candidate ID and `rollback_record` set to the JSON. If there is no such tag yet, make one as in
+   [03_release.md](./03_release.md). The `production` environment refuses a run on `main`.
 
 The workflow checks that the candidate still serves all traffic, verifies or restores the
 captured telemetry profile, and restores the prior version even if the settings request or
