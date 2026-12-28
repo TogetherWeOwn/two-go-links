@@ -92,6 +92,51 @@ test("every job that checks out code does not keep the token unless it pushes", 
   }
 });
 
+// Every job whose environment is production, or an expression that could name it.
+const productionJobs = (all) =>
+  all.flatMap(({ file, text }) =>
+    Object.entries(jobs(text))
+      .filter(([, block]) => {
+        const environment = /^ {4}environment:.*\n(?: {6}.*\n)*/m.exec(header(block))?.[0] ?? "";
+        const name = /\bname:.*/.exec(environment)?.[0] ?? environment;
+        return /production|\$\{\{/i.test(name);
+      })
+      .map(([name, block]) => ({ file, name, block, text })),
+  );
+
+test("a job gets the production environment only in a manual run on a production- tag", () => {
+  for (const [environment, count] of [
+    [" production", 1],
+    [' "production"', 1],
+    ['\n      name: "production"', 1],
+    [" { name: production, deployment: false }", 1],
+    [" ${{ inputs.target }}", 1],
+    [" staging", 0],
+    ["\n      name: staging\n      url: https://production.example.com", 0],
+  ]) {
+    const text = `jobs:\n  new:\n    environment:${environment}\n    steps:\n      - run: true\n`;
+    assert.equal(productionJobs([{ file: "new.yml", text }]).length, count, environment);
+  }
+
+  const found = productionJobs(workflows);
+  assert.deepEqual(found.map(({ file, name }) => `${file} ${name}`).sort(), [
+    "release.yml deploy_production",
+    "rollback.yml rollback",
+  ]);
+  for (const { file, name, block, text } of found) {
+    const condition = /^ {4}if:.*\n(?: {6}.*\n)*/m.exec(header(block))?.[0] ?? "";
+    assert.match(condition, /&& startsWith\(github\.ref, 'refs\/tags\/production-'\)/, name);
+    assert.doesNotMatch(condition, /\|\|/, `${file} ${name} has a second way in`);
+    assert.doesNotMatch(text.split(/^jobs:\n/m)[0], /\bpush\b/, `${file} starts on a push`);
+  }
+});
+
+test("a rerun of a stable release fails before it reads a production secret", () => {
+  const release = workflows.find(({ file }) => file === "release.yml");
+  const [first] = steps(jobs(release.text).deploy_production);
+  assert.match(first, /if: github\.run_attempt != 1\n[\s\S]*exit 1/);
+});
+
 test("no workflow pushes to main, where changes land through reviewed pull requests", () => {
   for (const { file, text } of workflows) {
     assert.doesNotMatch(text, /git push[^\n]*\bmain\b/, `${file} pushes to main`);
