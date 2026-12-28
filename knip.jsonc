@@ -6,14 +6,12 @@
     ".": {
       "project": [
         "*.{js,mjs,cjs,ts,mts,cts}",
-        ".github/scripts/workflow-policy.test.cjs",
         "src/**/*.ts",
         "scripts/**/*.{ts,mjs}",
         "test/**/*.{ts,mjs}",
       ],
       "entry": [
         ".coderabbit.config.ts",
-        ".github/scripts/workflow-policy.test.cjs",
         "scripts/*.{ts,mjs}",
         "test/**/*.test.{ts,mjs}",
         "test/fixtures/*.mjs",

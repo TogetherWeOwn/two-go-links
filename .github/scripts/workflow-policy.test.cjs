@@ -368,10 +368,10 @@ test("a job gets the production environment only in a manual run on a production
   assertProductionPolicy(workflows);
 
   const found = productionJobs(workflows);
-  assert.deepEqual(
-    found.map(({ file, name }) => `${file} ${name}`).sort(),
-    ["release.yml deploy_production", "rollback.yml rollback"],
-  );
+  assert.deepEqual(found.map(({ file, name }) => `${file} ${name}`).sort(), [
+    "release.yml deploy_production",
+    "rollback.yml rollback",
+  ]);
 
   const release = workflows.find(({ file }) => file === "release.yml");
   const releaseDoc = requireDoc(release);
@@ -534,7 +534,10 @@ test("a rerun of a stable release fails before it reads a production secret", ()
   const releaseDoc = requireDoc(release);
   const [first] = jobSteps(workflowJobs(releaseDoc, "release.yml").deploy_production);
   assert.ok(isPlainObject(first), "deploy_production has a first step");
-  assert.match(unwrapExpression(first.if, "deploy_production step 0"), /^github\.run_attempt\s*!=\s*1$/);
+  assert.match(
+    unwrapExpression(first.if, "deploy_production step 0"),
+    /^github\.run_attempt\s*!=\s*1$/,
+  );
   assert.equal(typeof first.run, "string");
   assert.match(first.run, /\bexit 1\b/);
 });
