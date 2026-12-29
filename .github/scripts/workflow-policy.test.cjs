@@ -31,7 +31,8 @@ const PRODUCTION_TAG_GUARD = /^startsWith\(\s*github\.ref\s*,\s*'refs\/tags\/pro
 const MANUAL_DISPATCH_GUARD =
   /^(?:github\.event_name\s*==\s*'workflow_dispatch'|'workflow_dispatch'\s*==\s*github\.event_name)$/;
 const SECRET_REF = /\bsecrets(?:\.|\[)/;
-const PR_HEAD_REF = /github\.event\.pull_request\.head\.(?:sha|ref)|github\.head_ref/;
+const PR_HEAD_REF =
+  /github\.event\.pull_request\.head\.(?:sha|ref)|github\.head_ref|refs\/pull\/[^/\s]+\/(?:head|merge)/;
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -123,20 +124,61 @@ function productionJobs(all) {
   });
 }
 
+function collectRefValues(value, out = [], seen = new Set()) {
+  if (value === null || typeof value !== "object" || seen.has(value)) return out;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) collectRefValues(item, out, seen);
+    return out;
+  }
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === "ref" && typeof entry === "string") out.push(entry);
+    else collectRefValues(entry, out, seen);
+  }
+  return out;
+}
+
+function assertPullRequestTargetPolicy(doc, file) {
+  if (!workflowTriggers(doc, file).includes("pull_request_target")) return;
+  for (const ref of collectRefValues(doc)) {
+    assert.doesNotMatch(ref, PR_HEAD_REF, `${file}: pull_request_target checks out the PR head`);
+  }
+}
+
 function unwrapExpression(condition, label) {
   assert.equal(typeof condition, "string", `${label}: condition must be a string`);
+  if (condition.includes("${{") || condition.includes("}}")) {
+    assert.ok(
+      condition.startsWith("${{") && condition.endsWith("}}"),
+      `${label}: extra characters around expression in condition`,
+    );
+    const inner = condition.slice(3, -2).trim();
+    assert.ok(
+      !inner.includes("${{") && !inner.includes("}}"),
+      `${label}: nested or multiple expressions in condition`,
+    );
+    assert.ok(inner.length > 0, `${label}: empty expression in condition`);
+    return inner;
+  }
   const trimmed = condition.trim();
   assert.ok(trimmed.length > 0, `${label}: condition must not be empty`);
-  if (!trimmed.includes("${{") && !trimmed.includes("}}")) return trimmed;
-  const match = /^\$\{\{([\s\S]*)\}\}$/.exec(trimmed);
-  assert.ok(match, `${label}: mixed literal and expression in condition`);
-  const inner = match[1].trim();
+  return trimmed;
+}
+
+function assertRerunGuard(doc, file) {
+  const [first] = jobSteps(workflowJobs(doc, file).deploy_production);
+  assert.ok(isPlainObject(first), `${file}: deploy_production has a first step`);
+  const continueOnError = first["continue-on-error"];
   assert.ok(
-    !inner.includes("${{") && !inner.includes("}}"),
-    `${label}: nested or multiple expressions in condition`,
+    continueOnError !== true && continueOnError !== "true",
+    `${file}: deploy_production step 0 must fail on rerun`,
   );
-  assert.ok(inner.length > 0, `${label}: empty expression in condition`);
-  return inner;
+  assert.match(
+    unwrapExpression(first.if, `${file} deploy_production step 0`),
+    /^github\.run_attempt\s*!=\s*1$/,
+  );
+  assert.equal(typeof first.run, "string");
+  assert.match(first.run, /\bexit 1\b/);
 }
 
 function isWrappedByParens(expr) {
@@ -311,20 +353,7 @@ for (const workflow of workflows) {
   });
 
   test(`${file}: pull_request_target never checks out the pull request's code`, () => {
-    const doc = requireDoc(workflow);
-    if (!workflowTriggers(doc, file).includes("pull_request_target")) return;
-    for (const [name, job] of Object.entries(workflowJobs(doc, file))) {
-      for (const step of jobSteps(job)) {
-        const ref = isPlainObject(step) && isPlainObject(step.with) ? step.with.ref : undefined;
-        if (typeof ref === "string") {
-          assert.doesNotMatch(
-            ref,
-            PR_HEAD_REF,
-            `${name}: pull_request_target checks out the PR head`,
-          );
-        }
-      }
-    }
+    assertPullRequestTargetPolicy(requireDoc(workflow), file);
   });
 }
 
@@ -529,17 +558,170 @@ test("accepts a correctly guarded production job with reordered keys", () => {
   assert.doesNotThrow(() => assertProductionPolicy([scheduledWithStaging]));
 });
 
+test("rejects extra whitespace or newlines around ${{ }} conditions", () => {
+  const prodExpr =
+    "${{ startsWith(github.ref, 'refs/tags/production-') && github.event_name == 'workflow_dispatch' }}";
+  for (const [label, ifBlock] of [
+    ["literal block scalar", `    if: |\n      ${prodExpr}`],
+    ["folded block scalar", `    if: >\n      ${prodExpr}`],
+    ["surrounding spaces", `    if: " ${prodExpr} "`],
+  ]) {
+    const workflow = parseWorkflow(
+      [
+        "on:",
+        "  schedule:",
+        '    - cron: "17 9 * * *"',
+        "  workflow_dispatch:",
+        "jobs:",
+        "  staging:",
+        "    environment: staging",
+        "    steps:",
+        "      - run: true",
+        "  deploy:",
+        ifBlock,
+        "    environment: production",
+        "    steps:",
+        "      - run: true",
+        "",
+      ].join("\n"),
+      "wrapped-if.yml",
+    );
+    assert.throws(() => assertProductionPolicy([workflow]), assert.AssertionError, label);
+  }
+
+  for (const [label, ifBlock] of [
+    ["rerun literal block scalar", "        if: |\n          ${{ github.run_attempt != 1 }}"],
+    ["rerun folded block scalar", "        if: >\n          ${{ github.run_attempt != 1 }}"],
+    ["rerun surrounding spaces", '        if: " ${{ github.run_attempt != 1 }} "'],
+    [
+      "rerun continue-on-error",
+      "        if: github.run_attempt != 1\n        continue-on-error: true",
+    ],
+  ]) {
+    const workflow = parseWorkflow(
+      [
+        "jobs:",
+        "  deploy_production:",
+        "    steps:",
+        "      - name: Refuse a rerun",
+        ifBlock,
+        "        run: exit 1",
+        "",
+      ].join("\n"),
+      "wrapped-rerun.yml",
+    );
+    assert.throws(
+      () => assertRerunGuard(workflow.doc, workflow.file),
+      assert.AssertionError,
+      label,
+    );
+  }
+
+  for (const [label, ifBlock] of [
+    ["strip literal block scalar", `    if: |-\n      ${prodExpr}`],
+    ["strip folded block scalar", `    if: >-\n      ${prodExpr}`],
+    [
+      "plain literal block scalar",
+      "    if: |\n      startsWith(github.ref, 'refs/tags/production-') && github.event_name == 'workflow_dispatch'",
+    ],
+  ]) {
+    const workflow = parseWorkflow(
+      [
+        "on:",
+        "  schedule:",
+        '    - cron: "17 9 * * *"',
+        "  workflow_dispatch:",
+        "jobs:",
+        "  staging:",
+        "    environment: staging",
+        "    steps:",
+        "      - run: true",
+        "  deploy:",
+        ifBlock,
+        "    environment: production",
+        "    steps:",
+        "      - run: true",
+        "",
+      ].join("\n"),
+      "valid-block-if.yml",
+    );
+    assert.doesNotThrow(() => assertProductionPolicy([workflow]), label);
+  }
+
+  for (const [label, ifBlock] of [
+    [
+      "rerun strip literal block scalar",
+      "        if: |-\n          ${{ github.run_attempt != 1 }}",
+    ],
+    ["rerun plain literal block scalar", "        if: |\n          github.run_attempt != 1"],
+  ]) {
+    const workflow = parseWorkflow(
+      [
+        "jobs:",
+        "  deploy_production:",
+        "    steps:",
+        "      - name: Refuse a rerun",
+        ifBlock,
+        "        run: exit 1",
+        "",
+      ].join("\n"),
+      "valid-rerun.yml",
+    );
+    assert.doesNotThrow(() => assertRerunGuard(workflow.doc, workflow.file), label);
+  }
+});
+
+test("rejects pull_request_target PR head refs in reusable jobs and steps", () => {
+  for (const [label, jobsYaml] of [
+    [
+      "reusable job head.sha",
+      "  call:\n    uses: ./.github/workflows/ci.yml\n    with:\n      ref: ${{ github.event.pull_request.head.sha }}",
+    ],
+    [
+      "reusable job head.ref",
+      "  call:\n    uses: ./.github/workflows/ci.yml\n    with:\n      ref: ${{ github.event.pull_request.head.ref }}",
+    ],
+    [
+      "reusable job github.head_ref",
+      "  call:\n    uses: ./.github/workflows/ci.yml\n    with:\n      ref: ${{ github.head_ref }}",
+    ],
+    [
+      "step refs/pull merge",
+      "  checkout:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803\n        with:\n          ref: refs/pull/19/merge",
+    ],
+  ]) {
+    const workflow = parseWorkflow(
+      `on:\n  pull_request_target:\npermissions:\n  contents: read\njobs:\n${jobsYaml}\n`,
+      "bad-prt.yml",
+    );
+    assert.throws(
+      () => assertPullRequestTargetPolicy(workflow.doc, workflow.file),
+      assert.AssertionError,
+      label,
+    );
+  }
+
+  const safeWorkflow = parseWorkflow(
+    [
+      "on:",
+      "  pull_request_target:",
+      "permissions:",
+      "  contents: read",
+      "jobs:",
+      "  call:",
+      "    uses: ./.github/workflows/ci.yml",
+      "    with:",
+      "      ref: ${{ github.event.repository.default_branch }}",
+      "",
+    ].join("\n"),
+    "safe-prt.yml",
+  );
+  assert.doesNotThrow(() => assertPullRequestTargetPolicy(safeWorkflow.doc, safeWorkflow.file));
+});
+
 test("a rerun of a stable release fails before it reads a production secret", () => {
   const release = workflows.find(({ file }) => file === "release.yml");
-  const releaseDoc = requireDoc(release);
-  const [first] = jobSteps(workflowJobs(releaseDoc, "release.yml").deploy_production);
-  assert.ok(isPlainObject(first), "deploy_production has a first step");
-  assert.match(
-    unwrapExpression(first.if, "deploy_production step 0"),
-    /^github\.run_attempt\s*!=\s*1$/,
-  );
-  assert.equal(typeof first.run, "string");
-  assert.match(first.run, /\bexit 1\b/);
+  assertRerunGuard(requireDoc(release), "release.yml");
 });
 
 test("no workflow pushes to main, where changes land through reviewed pull requests", () => {
