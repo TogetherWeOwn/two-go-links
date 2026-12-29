@@ -5,6 +5,7 @@ const { tmpdir } = require("node:os");
 const { delimiter, dirname, join } = require("node:path");
 const { test } = require("node:test");
 
+const { resolveStableMetadata } = require("./resolve-release.cjs");
 const ROOT = join(__dirname, "..", "..");
 const SCRIPT = join(__dirname, "open-version-pr.cjs");
 const TAG = "v987.6.5";
@@ -33,9 +34,13 @@ const state = JSON.parse(fs.readFileSync(process.env.FAKE_GH_STATE, "utf8"));
 const save = () => fs.writeFileSync(process.env.FAKE_GH_STATE, JSON.stringify(state));
 const fail = (message) => { save(); console.error(message); process.exit(1); };
 if (group === "api" && command === "repos/{owner}/{repo}/releases?per_page=100") {
-  if (!rest.includes("--paginate") || !rest.includes("--slurp")) fail("missing pagination");
+  if (!rest.includes("--paginate")) fail("missing pagination");
   if (state.apiError) fail("HTTP 503");
-  console.log(JSON.stringify(state.pages));
+  if (rest.includes("--slurp")) console.log(JSON.stringify(state.pages));
+  else if (flag("--jq") === ".[] | {tag_name,draft,prerelease} | @json") {
+    for (const {tag_name, draft, prerelease} of state.pages.flat())
+      console.log(JSON.stringify({tag_name, draft, prerelease}));
+  } else fail("unexpected release query");
 } else if (group !== "pr") fail("unexpected gh " + group);
 else if (command === "list") {
   if (state.onList) { state.pages = state.onList; save(); }
@@ -100,7 +105,7 @@ function setup(t, gh = {}) {
     git("add", "--force", file);
     git("commit", "--quiet", "--message", `change ${file}`);
   };
-  const run = (version = VERSION) =>
+  const run = (version = VERSION, tag = `v${version}`) =>
     spawnSync(process.execPath, [SCRIPT], {
       cwd: work,
       encoding: "utf8",
@@ -112,7 +117,7 @@ function setup(t, gh = {}) {
         PATH: `${join(dir, "bin")}${delimiter}${process.env.PATH}`,
         FAKE_GH_STATE: statePath,
         PR_RETRY_MS: "1",
-        RELEASE_TAG: `v${version}`,
+        RELEASE_TAG: tag,
         RELEASE_VERSION: version,
         GITHUB_SERVER_URL: "https://github.test",
         GITHUB_REPOSITORY: "owner/repo",
@@ -291,7 +296,7 @@ test("a newer release during PR lookup prevents publication and a stale rerun", 
 });
 
 test("a newer release after a failed create stops the retry", (t) => {
-  const repo = setup(t, { pages: [[older]], failCreates: 1, onFailure: [[newer, older]] });
+  const repo = setup(t, { pages: [[older]], failCreates: 1, onFailure: [[older], [newer]] });
   assertSucceeded(repo.run("0.0.9"));
   assert.deepEqual(repo.pulls(), []);
 });
@@ -311,4 +316,77 @@ test("a lagging release listing cannot roll back main", (t) => {
   assertSucceeded(repo.run("0.0.9"));
   assert.equal(repo.remote("release/record-v0.0.9"), "");
   assert.deepEqual(repo.pulls(), []);
+});
+
+const rc = (version) => ({ ...stable(version), prerelease: true });
+
+for (const [input, expected, previous] of [
+  ["2027.0105.0", "2027.105.0", "2027.99.0"],
+  ["0.0.10-rc.1", "0.0.10-rc.1", "0.0.9"],
+  ["0.0.10-rc.10", "0.0.10-rc.10", "0.0.10-rc.9"],
+  ["0.0.10", "0.0.10", "0.0.10-rc.1"],
+]) {
+  test(`finalizes ${input} after ${previous} using the resolver outputs`, (t) => {
+    const release = resolveStableMetadata([], { version: input });
+    const target = release.is_prerelease === "true" ? rc(input) : stable(input);
+    const repo = setup(t, { pages: [[target]] });
+    record(repo, previous);
+    assertSucceeded(repo.run(release.package_version, release.tag));
+    const [pr] = repo.pulls();
+    assert.equal(pr.head, `release/record-v${input}`);
+    assert.ok(pr.body.includes(`/releases/tag/v${input})`));
+    const tip = repo.remote(pr.head);
+    assert.equal(JSON.parse(repo.git("show", `${tip}:package.json`)).version, expected);
+  });
+}
+
+test("skips stale normalized tags and prereleases before pushing", (t) => {
+  for (const [input, later] of [
+    ["2027.0105.0", stable("2027.106.0")],
+    ["0.0.10-rc.1", newer],
+    ["0.0.10-rc.2", rc("0.0.10-rc.10")],
+  ]) {
+    const release = resolveStableMetadata([], { version: input });
+    const target = release.is_prerelease === "true" ? rc(input) : stable(input);
+    const repo = setup(t, { pages: [[target], [later]] });
+    assertSucceeded(repo.run(release.package_version, release.tag));
+    assert.equal(repo.remote(`release/record-${release.tag}`), "");
+    assert.deepEqual(repo.pulls(), []);
+  }
+});
+
+test("rejects malformed or mismatched release evidence", (t) => {
+  for (const tag of ["v0.0.10", "vbad", "v0.0.9/extra"]) {
+    const repo = setup(t, { pages: [[older, { ...older, tag_name: tag }]] });
+    assert.equal(repo.run("0.0.9", tag).status, 1);
+    assert.deepEqual(repo.pulls(), []);
+  }
+});
+
+test("long nightly notes cannot hide a later page during a retry", (t) => {
+  const notes = Array.from({ length: 95 }, (_, i) => ({
+    ...rc(`0.0.11-nightly.20270101.${i}`),
+    body: "x".repeat(12000),
+  }));
+  const first = [older, ...notes];
+  const repo = setup(t, { pages: [first], failCreates: 1, onFailure: [first, [newer]] });
+  assertSucceeded(repo.run("0.0.9"));
+  assert.notEqual(repo.remote("release/record-v0.0.9"), "");
+  assert.deepEqual(repo.pulls(), []);
+});
+
+test("main at stable or later candidate blocks a prerelease even if the listing lags", (t) => {
+  for (const recorded of ["0.0.10", "0.0.10-rc.11"]) {
+    const repo = setup(t, { pages: [[rc("0.0.10-rc.2")]] });
+    record(repo, recorded);
+    assertSucceeded(repo.run("0.0.10-rc.2"));
+    assert.equal(repo.remote("release/record-v0.0.10-rc.2"), "");
+    assert.deepEqual(repo.pulls(), []);
+  }
+});
+
+test("normalized package spelling cannot substitute for the original published tag", (t) => {
+  const repo = setup(t, { pages: [[stable("2027.105.0")]] });
+  assert.equal(repo.run("2027.105.0", "v2027.0105.0").status, 1);
+  assert.equal(repo.remote("release/record-v2027.0105.0"), "");
 });
