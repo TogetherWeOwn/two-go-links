@@ -1,13 +1,32 @@
 import assert from "node:assert/strict";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const prior = "11111111-1111-1111-1111-111111111111";
 const candidate = "22222222-2222-2222-2222-222222222222";
 const worker = "/client/v4/accounts/00000000000000000000000000000000/workers/scripts/two-go-links";
-const failures = process.env.FIXTURE_FAILURES.split(",");
-let active = process.argv[2] === "rollback" ? candidate : prior;
-let observability = JSON.parse(process.env.FIXTURE_PROFILE);
+const failures = process.env.FIXTURE_FAILURES.split(",").filter(Boolean);
+const staleDirective = failures.find((entry) => entry.startsWith("stale-reads="));
+const staleLimit = staleDirective
+  ? staleDirective.slice("stale-reads=".length) === "infinity"
+    ? Infinity
+    : Number(staleDirective.slice("stale-reads=".length))
+  : 0;
+const stateFile = process.env.FIXTURE_STATE_FILE;
+const initialState =
+  stateFile && existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")) : undefined;
+let active = initialState?.active ?? (process.argv[2] === "rollback" ? candidate : prior);
+let observability = initialState?.observability ?? JSON.parse(process.env.FIXTURE_PROFILE);
 let restoring = false;
 let writes = 0;
+let staleProfile;
+let staleReadsRemaining = 0;
+let queuedGets = [];
+
+function saveState() {
+  if (stateFile) {
+    writeFileSync(stateFile, JSON.stringify({ active, observability }));
+  }
+}
 
 function success(result) {
   return Response.json({ success: true, result });
@@ -27,6 +46,7 @@ globalThis.fetch = async (input, options) => {
     if (url.pathname === `${worker}/script-settings`) {
       if (method === "PATCH") {
         const next = JSON.parse(options.body).observability;
+        const previous = observability;
         writes += 1;
         restoring = process.argv[2] === "rollback" || writes > 1;
         console.log(`fixture settings PATCH ${JSON.stringify(next)}`);
@@ -41,12 +61,36 @@ globalThis.fetch = async (input, options) => {
               ? { ...next, issues: observability.issues }
               : next;
         }
+        saveState();
+        if (writes === 1 && failures.includes("interrupt-after-write")) {
+          process.exit(137);
+        }
+        if (
+          writes === 1 &&
+          process.argv[2] === "promote" &&
+          failures.includes("promote-patch-drop")
+        ) {
+          return new Response("Service unavailable", { status: 503 });
+        }
+        if (writes === 1 && staleLimit > 0) {
+          staleProfile = previous;
+          staleReadsRemaining = staleLimit;
+        }
+        if (writes === 1 && process.argv[2] === "rollback" && failures.includes("rollback-flap")) {
+          queuedGets = [observability, previous];
+        }
         return success({});
       }
       assert.equal(method, "GET");
       let reported = observability;
-      if (failures.includes("omit-disabled-issues") && observability?.issues?.enabled === false) {
-        const { issues: _, ...withoutIssues } = observability;
+      if (queuedGets.length > 0) {
+        reported = queuedGets.shift();
+      } else if (staleReadsRemaining > 0) {
+        reported = staleProfile;
+        staleReadsRemaining -= 1;
+      }
+      if (failures.includes("omit-disabled-issues") && reported?.issues?.enabled === false) {
+        const { issues: _, ...withoutIssues } = reported;
         reported = withoutIssues;
       }
       console.log(`fixture settings GET ${JSON.stringify(reported)}`);
@@ -63,6 +107,7 @@ globalThis.fetch = async (input, options) => {
         console.log(`fixture version POST ${next}`);
         if (next === prior && failures.includes("version-write")) return unavailable();
         active = next;
+        saveState();
         return success({});
       }
       assert.equal(method, "GET");
