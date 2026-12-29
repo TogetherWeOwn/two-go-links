@@ -153,6 +153,7 @@ function extractShellCommandSegments(run) {
   let words = [];
   let word = "";
   let inWord = false;
+  let hasSubstitution = false;
   let quote = null;
   let i = 0;
 
@@ -164,10 +165,16 @@ function extractShellCommandSegments(run) {
   };
   const flushSegment = () => {
     flushWord();
-    if (words.length > 0) {
-      segments.push(words);
-      words = [];
+    if (words[0] === "printf" && hasSubstitution) {
+      // Quoted substitutions can run commands even when printf only prints their output.
+      segments.push(words.join(" ").split(/[\s()`]+/));
     }
+    const printsOnly = words[0] === "printf" && !hasSubstitution && src[i] !== "|";
+    if (words.length > 0 && !printsOnly) {
+      segments.push(words);
+    }
+    words = [];
+    hasSubstitution = false;
   };
 
   while (i < src.length) {
@@ -177,6 +184,13 @@ function extractShellCommandSegments(run) {
       else word += ch;
       i += 1;
       continue;
+    }
+    if (
+      ch === "`" ||
+      src.startsWith("$(", i) ||
+      (!quote && (src.startsWith("<(", i) || src.startsWith(">(", i)))
+    ) {
+      hasSubstitution = true;
     }
     if (quote === '"') {
       if (ch === "\\" && src[i + 1] === "\n") {
@@ -313,9 +327,15 @@ function stepRunsProductionDeployOrRollback(run) {
         if (words[i + 1] === "deploy") {
           const args = words.slice(i + 2);
           const isDryRun = args.includes("--dry-run");
+          const configs = args.flatMap((arg, idx) => {
+            if (arg === "--config") return [args[idx + 1]];
+            if (arg.startsWith("--config=")) return [arg.slice("--config=".length)];
+            return [];
+          });
           const isStageConfig =
-            args.includes("--config=wrangler.stage.json") ||
-            args.some((arg, idx) => arg === "--config" && args[idx + 1] === "wrangler.stage.json");
+            configs.length === 1 &&
+            !args.some((arg) => arg.startsWith("-c")) &&
+            (configs[0] === "wrangler.stage.json" || configs[0] === "./wrangler.stage.json");
           if (!isDryRun && !isStageConfig) return true;
         }
         continue;
@@ -728,7 +748,8 @@ function assertFailingRerunScript(script, label) {
 }
 
 function assertRerunGuard(doc, file) {
-  const [first, ...rest] = jobSteps(workflowJobs(doc, file).deploy_production);
+  const job = workflowJobs(doc, file).deploy_production;
+  const [first, ...rest] = jobSteps(job);
   const label = `${file} deploy_production step 0`;
   assert.ok(isPlainObject(first), `${label} must exist`);
   assert.ok(!Object.hasOwn(first, "uses"), `${label} must be a run step`);
@@ -737,11 +758,9 @@ function assertRerunGuard(doc, file) {
     continueOnError === undefined || continueOnError === false || continueOnError === "false",
     `${label} must fail on rerun`,
   );
-  if (first.shell !== undefined) {
-    assert.ok(
-      typeof first.shell === "string" && ALLOWED_RERUN_SHELLS.has(first.shell),
-      `${label} uses disallowed shell ${String(first.shell)}`,
-    );
+  const { shell = job.defaults?.run?.shell ?? doc.defaults?.run?.shell } = first;
+  if (shell !== undefined) {
+    assert.ok(ALLOWED_RERUN_SHELLS.has(shell), `${label} uses disallowed shell ${String(shell)}`);
   }
   assert.ok(!containsPattern(first, SECRET_REF), `${label} must not reference secrets`);
   assert.match(unwrapExpression(first.if, label), /^github\.run_attempt\s*!=\s*1$/);
@@ -1652,6 +1671,56 @@ test("requires deploy_production step 0 to actually fail on rerun", () => {
   for (const [label, step] of goodSteps) {
     const doc = { jobs: { deploy_production: { steps: [step] } } };
     assert.doesNotThrow(() => assertRerunGuard(doc, "good-rerun.yml"), label);
+  }
+});
+
+for (const scope of ["workflow", "job"]) {
+  test(`checks the rerun shell inherited from ${scope} defaults and allows overrides`, () => {
+    const job = {
+      steps: [
+        { if: "github.run_attempt != 1", run: "exit 1" },
+        { shell: "bash", run: "./scripts/release-deploy.sh production" },
+      ],
+    };
+    const doc = { jobs: { deploy_production: job }, defaults: { run: { shell: "bash" } } };
+    const source = scope === "job" ? job : doc;
+    source.defaults = { run: { shell: "bash -n {0}" } };
+    assert.throws(() => assertRerunGuard(doc, "release.yml"), /uses disallowed shell/);
+
+    if (scope === "job") job.steps[0].shell = "bash";
+    else job.defaults = { run: { shell: "sh" } };
+    assert.doesNotThrow(() => assertRerunGuard(doc, "release.yml"));
+  });
+}
+
+function stagingWorkflow(run) {
+  const jobs = { deploy_staging: { environment: "staging", steps: [{ run }] } };
+  return { file: "staging.yml", doc: { on: { workflow_dispatch: {} }, jobs } };
+}
+
+for (const run of [
+  "vp exec wrangler deploy --config ./wrangler.stage.json",
+  "vp exec wrangler deploy --config=./wrangler.stage.json",
+  "printf '%s %s\\n' ./scripts/release-deploy.sh production",
+]) {
+  test(`allows a staging step that only runs ${run}`, () => {
+    assert.doesNotThrow(() => assertProductionPolicy([stagingWorkflow(run)]));
+  });
+}
+
+test("still rejects production commands alongside staging arguments or output", () => {
+  for (const run of [
+    "vp exec wrangler deploy --config ./wrangler.stage.json --config wrangler.jsonc",
+    "vp exec wrangler deploy -c wrangler.jsonc --config=./wrangler.stage.json",
+    "printf '%s\\n' staging && ./scripts/release-deploy.sh production",
+    'printf "%s" "$(./scripts/release-deploy.sh production)"',
+    "printf '%s %s\\n' ./scripts/release-deploy.sh production | bash",
+  ]) {
+    assert.throws(
+      () => assertProductionPolicy([stagingWorkflow(run)]),
+      /must declare environment: production/,
+      run,
+    );
   }
 });
 
