@@ -8,6 +8,9 @@ const production = "two-go-links";
 const testWorker = "ts-two-go-links-obsredirect";
 const config = JSON.parse(await readFile("wrangler.jsonc", "utf8"));
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const settingsConfirmAttempts = 5;
+const settingsConfirmMatches = 2;
+const settingsPollMs = 1_000;
 
 async function cloudflare(path, method = "GET", data, allowMissing = false) {
   const { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: token } = process.env;
@@ -58,9 +61,17 @@ async function setVersion(version) {
 }
 
 function validateProfile(profile) {
-  const { enabled, head_sampling_rate, redact_query_string, logs, traces } = profile ?? {};
+  const { enabled, head_sampling_rate, redact_query_string, issues, logs, traces } = profile ?? {};
   if (isDeepStrictEqual(profile, { enabled: false })) return profile;
 
+  const hasIssues = profile != null && Object.hasOwn(profile, "issues");
+  const validIssues =
+    !hasIssues ||
+    (issues != null &&
+      typeof issues === "object" &&
+      !Array.isArray(issues) &&
+      typeof issues.enabled === "boolean" &&
+      Object.keys(issues).length === 1);
   const validRate = (rate) => Number.isFinite(rate) && rate >= 0 && rate <= 1;
   const validStream = (stream) =>
     typeof stream?.enabled === "boolean" &&
@@ -70,21 +81,25 @@ function validateProfile(profile) {
     enabled === true &&
       redact_query_string === true &&
       validRate(head_sampling_rate) &&
+      validIssues &&
       validStream(logs) &&
       validStream(traces) &&
       logs.invocation_logs === false &&
-      Object.keys(profile).length === 5 &&
+      Object.keys(profile).length === (hasIssues ? 6 : 5) &&
       Object.keys(logs).length === 4 &&
       Object.keys(traces).length === 3,
     "Unsupported or unsafe telemetry profile",
   );
+  if (hasIssues && issues.enabled === false) {
+    const { issues: _, ...withoutIssues } = profile;
+    return withoutIssues;
+  }
   return profile;
 }
 
-async function readObservability(worker) {
-  const { observability } = await cloudflare(`scripts/${worker}/script-settings`);
+function parseObservability(observability) {
   if (observability == null || observability.enabled === false) {
-    for (const stream of ["logs", "traces"]) {
+    for (const stream of ["logs", "traces", "issues"]) {
       const enabled = observability?.[stream]?.enabled;
       assert.ok(
         enabled === undefined || enabled === false,
@@ -96,22 +111,46 @@ async function readObservability(worker) {
   return validateProfile(observability);
 }
 
+async function readObservability(worker) {
+  const { observability } = await cloudflare(`scripts/${worker}/script-settings`);
+  return parseObservability(observability);
+}
+
 function assertProfile(actual, expected) {
   assert.ok(isDeepStrictEqual(actual, expected), "Telemetry profile did not match");
 }
 
-async function setObservability(observability, current) {
-  if (isDeepStrictEqual(current, observability)) return;
+async function confirmObservability(expected) {
+  let matches = 0;
+  for (let attempt = 0; attempt < settingsConfirmAttempts; attempt += 1) {
+    if (isDeepStrictEqual(await readObservability(production), expected)) {
+      matches += 1;
+      if (matches >= settingsConfirmMatches) return;
+    } else {
+      matches = 0;
+    }
+    if (attempt + 1 < settingsConfirmAttempts) await delay(settingsPollMs);
+  }
+  throw new Error("Telemetry profile did not match");
+}
+
+async function setObservability(observability) {
   const settings = observability.enabled
-    ? observability
+    ? { ...observability, issues: observability.issues ?? { enabled: false } }
     : {
         enabled: false,
         redact_query_string: true,
+        issues: { enabled: false },
         logs: { enabled: false, invocation_logs: false },
         traces: { enabled: false },
       };
-  await cloudflare(`scripts/${production}/script-settings`, "PATCH", { observability: settings });
-  assertProfile(await readObservability(production), observability);
+  const result = await cloudflare(`scripts/${production}/script-settings`, "PATCH", {
+    observability: settings,
+  });
+  if (result?.observability !== undefined) {
+    assertProfile(parseObservability(result.observability), observability);
+  }
+  await confirmObservability(observability);
 }
 
 async function readRollback(file) {
@@ -120,11 +159,13 @@ async function readRollback(file) {
   return { version, observability: validateProfile(observability), candidate };
 }
 
-async function restore({ version, observability }) {
+async function restore({ version, observability }, { unconfirmedWrite = false } = {}) {
   let settingsRestored = false;
   try {
-    const current = await readObservability(production).catch(() => undefined);
-    await setObservability(observability, current);
+    await setObservability(observability);
+    if (unconfirmedWrite) {
+      throw new Error("Telemetry readback never confirmed the earlier settings write");
+    }
     settingsRestored = true;
     console.log("Rollback telemetry settings restored and verified");
   } catch (error) {
@@ -246,9 +287,13 @@ switch (command) {
     const candidate = await cloudflare(`scripts/${production}/versions/${argument}`);
     assert.equal(candidate.annotations?.["workers/tag"], process.env.GITHUB_SHA);
     console.log(`Prior version ${version}, candidate ${argument}`);
+    let settingsAttempted = false;
+    let settingsConfirmed = false;
     try {
       await setVersion(argument);
-      await setObservability(desired, await readObservability(production));
+      settingsAttempted = true;
+      await setObservability(desired);
+      settingsConfirmed = true;
       await smoke("go.two.gg");
     } catch (error) {
       console.error("Production deployment failed:", error.message);
@@ -257,7 +302,10 @@ switch (command) {
         [version, argument].includes(current),
         "Another version is serving; verify before rollback",
       );
-      await restore(rollback);
+      await restore(rollback, {
+        unconfirmedWrite:
+          settingsAttempted && !settingsConfirmed && !isDeepStrictEqual(desired, observability),
+      });
       throw error;
     }
     break;
