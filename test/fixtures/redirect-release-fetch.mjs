@@ -33,13 +33,25 @@ globalThis.fetch = async (input, options) => {
         if (restoring && failures.includes("settings-patch")) {
           return new Response("Service unavailable", { status: 503 });
         }
-        observability = next;
+        if (failures.includes("keep-issues-on") && observability?.issues?.enabled === true) {
+          observability = { ...next, issues: { enabled: true } };
+        } else {
+          observability =
+            next.issues === undefined && observability?.issues !== undefined
+              ? { ...next, issues: observability.issues }
+              : next;
+        }
         return success({});
       }
       assert.equal(method, "GET");
-      console.log(`fixture settings GET ${JSON.stringify(observability)}`);
+      let reported = observability;
+      if (failures.includes("omit-disabled-issues") && observability?.issues?.enabled === false) {
+        const { issues: _, ...withoutIssues } = observability;
+        reported = withoutIssues;
+      }
+      console.log(`fixture settings GET ${JSON.stringify(reported)}`);
       if (restoring && failures.includes("settings-read")) return unavailable();
-      return success({ observability });
+      return success({ observability: reported });
     }
     if (url.pathname === `${worker}/deployments`) {
       if (method === "POST") {

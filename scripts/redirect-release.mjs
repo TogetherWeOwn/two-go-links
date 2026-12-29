@@ -58,9 +58,17 @@ async function setVersion(version) {
 }
 
 function validateProfile(profile) {
-  const { enabled, head_sampling_rate, redact_query_string, logs, traces } = profile ?? {};
+  const { enabled, head_sampling_rate, redact_query_string, issues, logs, traces } = profile ?? {};
   if (isDeepStrictEqual(profile, { enabled: false })) return profile;
 
+  const hasIssues = profile != null && Object.hasOwn(profile, "issues");
+  const validIssues =
+    !hasIssues ||
+    (issues != null &&
+      typeof issues === "object" &&
+      !Array.isArray(issues) &&
+      typeof issues.enabled === "boolean" &&
+      Object.keys(issues).length === 1);
   const validRate = (rate) => Number.isFinite(rate) && rate >= 0 && rate <= 1;
   const validStream = (stream) =>
     typeof stream?.enabled === "boolean" &&
@@ -70,21 +78,26 @@ function validateProfile(profile) {
     enabled === true &&
       redact_query_string === true &&
       validRate(head_sampling_rate) &&
+      validIssues &&
       validStream(logs) &&
       validStream(traces) &&
       logs.invocation_logs === false &&
-      Object.keys(profile).length === 5 &&
+      Object.keys(profile).length === (hasIssues ? 6 : 5) &&
       Object.keys(logs).length === 4 &&
       Object.keys(traces).length === 3,
     "Unsupported or unsafe telemetry profile",
   );
+  if (hasIssues && issues.enabled === false) {
+    const { issues: _, ...withoutIssues } = profile;
+    return withoutIssues;
+  }
   return profile;
 }
 
 async function readObservability(worker) {
   const { observability } = await cloudflare(`scripts/${worker}/script-settings`);
   if (observability == null || observability.enabled === false) {
-    for (const stream of ["logs", "traces"]) {
+    for (const stream of ["logs", "traces", "issues"]) {
       const enabled = observability?.[stream]?.enabled;
       assert.ok(
         enabled === undefined || enabled === false,
@@ -103,10 +116,11 @@ function assertProfile(actual, expected) {
 async function setObservability(observability, current) {
   if (isDeepStrictEqual(current, observability)) return;
   const settings = observability.enabled
-    ? observability
+    ? { ...observability, issues: observability.issues ?? { enabled: false } }
     : {
         enabled: false,
         redact_query_string: true,
+        issues: { enabled: false },
         logs: { enabled: false, invocation_logs: false },
         traces: { enabled: false },
       };
