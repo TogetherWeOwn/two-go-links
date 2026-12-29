@@ -309,11 +309,14 @@ function stepRunsProductionDeployOrRollback(run) {
   for (const words of extractShellCommandSegments(run)) {
     for (let i = 0; i < words.length; i += 1) {
       const word = words[i];
+      const literalInput = i === words.length - 1 && !/[$`<>]/.test(word);
       if (/(?:^|\/)release-deploy\.sh$/.test(word)) {
+        if (literalInput && words[i - 2] === "bash" && words[i - 1] === "-n") continue;
         if ((words[i + 1] ?? "") !== "staging") return true;
         continue;
       }
       if (/(?:^|\/)redirect-release\.mjs$/.test(word)) {
+        if (literalInput && words[i - 2] === "node" && words[i - 1] === "--check") continue;
         if (!SAFE_REDIRECT_RELEASE_COMMANDS.has(words[i + 1] ?? "")) return true;
         continue;
       }
@@ -1690,6 +1693,29 @@ for (const scope of ["workflow", "job"]) {
     if (scope === "job") job.steps[0].shell = "bash";
     else job.defaults = { run: { shell: "sh" } };
     assert.doesNotThrow(() => assertRerunGuard(doc, "release.yml"));
+  });
+}
+
+for (const [check, execute] of [
+  ["bash -n scripts/release-deploy.sh", "./scripts/release-deploy.sh production"],
+  [
+    "node --check scripts/redirect-release.mjs",
+    'node scripts/redirect-release.mjs rollback "$record"',
+  ],
+]) {
+  test(`CI allows ${check} but rejects a subsequent production command`, () => {
+    const ci = (run) => ({
+      file: "ci.yml",
+      doc: { on: "push", jobs: { test: { steps: [{ run }] } } },
+    });
+    assert.doesNotThrow(() => assertProductionPolicy([ci(check)]));
+    for (const run of [execute, `${check} && ${execute}`]) {
+      assert.throws(
+        () => assertProductionPolicy([ci(run)]),
+        /production workflow must allow workflow_dispatch/,
+        run,
+      );
+    }
   });
 }
 
