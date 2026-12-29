@@ -79,7 +79,8 @@ function stillCurrent(version) {
     .flat()
     .filter((release) => release.draft === false && release.prerelease === false)
     .map((release) => release.tag_name);
-  if (!published.includes(`v${version}`)) throw new Error(`No published stable release v${version}.`);
+  if (!published.includes(`v${version}`))
+    throw new Error(`No published stable release v${version}.`);
   const newer = published.find((tag) => {
     if (!tag.startsWith("v")) throw new Error(`Unexpected stable tag: ${tag}`);
     return isNewer(tag.slice(1), target);
