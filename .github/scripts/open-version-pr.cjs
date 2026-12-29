@@ -100,14 +100,10 @@ function stillCurrent({ tag, version, target }) {
   const stable = published.filter((r) => r.prerelease === false);
   const newer = published.find(({ tag_name: name, prerelease }) => {
     if (prerelease) {
-      // Only a competing candidate for this core can supersede a prerelease.
-      if (!target.pre || !/^v\d+\.\d+\.\d+[.-]/.test(name) || /-(nightly|preview)\./.test(name))
-        return false;
-      const candidate = parts(name.slice(1));
-      return (
-        candidate.core.every((value, i) => value === target.core[i]) &&
-        compare(candidate, target) > 0
-      );
+      if (!target.pre || !/^v\d+\.\d+\.\d+[.-]/.test(name)) return false;
+      // Only the resolver's dated builds belong to a separate release channel.
+      if (/^v\d+\.\d+\.\d+-(nightly|preview)\.\d{8}\.\d+$/.test(name)) return false;
+      return compare(parts(name.slice(1)), target) > 0;
     }
     if (!/^v\d+\.\d+\.\d+$/.test(name)) throw new Error(`Unexpected stable tag: ${name}`);
     return compare(parts(name.slice(1)), target) > 0;
