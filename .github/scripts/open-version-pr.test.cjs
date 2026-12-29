@@ -5,7 +5,7 @@ const { tmpdir } = require("node:os");
 const { delimiter, dirname, join } = require("node:path");
 const { test } = require("node:test");
 
-const { resolveStableMetadata } = require("./resolve-release.cjs");
+const { resolveReleaseMetadata, resolveStableMetadata } = require("./resolve-release.cjs");
 const ROOT = join(__dirname, "..", "..");
 const SCRIPT = join(__dirname, "open-version-pr.cjs");
 const TAG = "v987.6.5";
@@ -389,4 +389,53 @@ test("normalized package spelling cannot substitute for the original published t
   const repo = setup(t, { pages: [[stable("2027.105.0")]] });
   assert.equal(repo.run("2027.105.0", "v2027.0105.0").status, 1);
   assert.equal(repo.remote("release/record-v2027.0105.0"), "");
+});
+
+for (const label of ["rc-preview", "rc-nightly", "preview", "nightly"]) {
+  test(`a published ${label}.2 supersedes the manual ${label}.1 candidate`, (t) => {
+    const input = `0.0.10-${label}.1`;
+    const release = resolveStableMetadata([], { version: input });
+    const repo = setup(t, { pages: [[rc(input)], [rc(`0.0.10-${label}.2`)]] });
+    record(repo, "0.0.9");
+    assertSucceeded(repo.run(release.package_version, release.tag));
+    assert.deepEqual(repo.pulls(), []);
+    assert.equal(repo.remote(`release/record-${release.tag}`), "");
+  });
+}
+
+test("a later patch candidate stops a failed create retry and a stale rerun", (t) => {
+  const input = "0.0.10-rc.1";
+  const release = resolveStableMetadata([], { version: input });
+  const first = [rc(input)];
+  const repo = setup(t, {
+    pages: [first],
+    failCreates: 1,
+    onFailure: [first, [rc("0.0.11-rc.1")]],
+  });
+  record(repo, "0.0.9");
+  assertSucceeded(repo.run(release.package_version, release.tag));
+  const branch = `release/record-${release.tag}`;
+  const tip = repo.remote(branch);
+  assert.notEqual(tip, "");
+  assert.deepEqual(repo.pulls(), []);
+  assertSucceeded(repo.run(release.package_version, release.tag));
+  assert.equal(repo.remote(branch), tip);
+  assert.deepEqual(repo.pulls(), []);
+});
+
+test("an older candidate and generated builds leave the next patch candidate eligible", (t) => {
+  const builds = ["nightly", "preview"].map((channel) => {
+    const build = resolveReleaseMetadata({
+      baseVersion: "0.0.12",
+      channel,
+      date: "20270105",
+      runNumber: 7,
+      sha: "123456789abc",
+    });
+    return rc(build.version);
+  });
+  const input = "0.0.11-rc.1";
+  const repo = setup(t, { pages: [[rc(input)], [rc("0.0.10-rc.9"), ...builds]] });
+  assertSucceeded(repo.run(input));
+  assert.equal(repo.pulls()[0].head, `release/record-v${input}`);
 });
