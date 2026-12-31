@@ -3,3 +3,9 @@ contact_links:
   - name: Feature request
     url: https://github.com/TogetherWeOwn/two-go-links/discussions/categories/ideas
     about: Suggest an improvement or new capability in Discussions.
+  - name: Contributing guide
+    url: https://github.com/TogetherWeOwn/two-go-links/blob/main/CONTRIBUTING.md
+    about: Read the contribution guidelines before opening a pull request.
+  - name: Security policy
+    url: https://github.com/TogetherWeOwn/two-go-links/blob/main/.github/SECURITY.md
+    about: Follow the policy to report vulnerabilities privately.
